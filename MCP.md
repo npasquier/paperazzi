@@ -204,3 +204,12 @@ to develop against your dev server.
 - **Output schemas.** Every tool declares a typed `outputSchema` (Zod),
   enabling structured `structuredContent` responses alongside the Markdown
   text — useful for tool chaining.
+- **Schema dialect.** The SDK generates those schemas with
+  `zod-to-json-schema`, which stamps them
+  `"$schema": "http://json-schema.org/draft-07/schema#"`. Clients that
+  compile `outputSchema` with a JSON-Schema-2020-12 validator reject any
+  tool declaring draft-07 — so `app/api/mcp/lib/schemaDialect.ts` strips
+  the declaration from the `tools/list` response and lets each client
+  apply its own default dialect. `tests/mcpToolSchemas.test.ts` fails if
+  the stamp comes back, or if a schema stops compiling under a strict
+  2020-12 validator.

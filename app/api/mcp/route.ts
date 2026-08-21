@@ -61,6 +61,9 @@ import {
 import { makeKeyPicker } from '../search/lib/keys';
 import { fetchOpenAlex } from '../search/lib/fetch';
 import { mapToPapers } from '../search/lib/format';
+// Keeps the advertised tool schemas free of the draft-07 dialect stamp
+// that would otherwise make 2020-12-only clients reject every tool.
+import { serveDialectAgnosticSchemas } from './lib/schemaDialect';
 import type { OpenAlexWork } from '@/types/openalex';
 
 // ─── Next.js route-segment config ────────────────────────────────────
@@ -1805,6 +1808,13 @@ const handler = createMcpHandler(
         ],
       }),
     );
+
+    // Last step, once every tool is registered: strip the draft-07
+    // `$schema` stamp that zod-to-json-schema puts on the generated
+    // input/output schemas. Clients that compile `outputSchema` with a
+    // 2020-12-only validator reject the tool outright otherwise. See
+    // ./lib/schemaDialect.ts for the full story.
+    serveDialectAgnosticSchemas(server);
   },
   // Server capabilities. `tools` and `prompts` are advertised so
   // clients call tools/list and prompts/list on connect. Resources
