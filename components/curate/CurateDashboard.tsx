@@ -24,6 +24,7 @@ import { useEffect, useRef, useState } from 'react';
 import Select from 'react-select';
 import {
   ExternalLink,
+  Flag,
   Loader2,
   Search,
   Square,
@@ -37,9 +38,11 @@ import { normalizeId } from '@/utils/normalizeId';
 import { reportedPaperKey } from '@/utils/storageKeys';
 import { emit } from '@/utils/eventBus';
 import {
-  openCorrectionForm,
-  openMergeCorrectionForm,
+  buildCorrectionReport,
+  openBatchCorrectionReport,
+  openCorrectionReport,
 } from '@/utils/correctionForms';
+import CorrectionReportModal from '@/components/CorrectionReportModal';
 import {
   MODES,
   getMode,
@@ -320,17 +323,55 @@ export default function CurateDashboard() {
     );
   }
 
-  function submitCorrection(r: ScanRow) {
-    if (cfg.id === 'duplicate') {
-      void openMergeCorrectionForm(
-        r.workId,
-        (r.duplicates ?? []).map((d) => d.workId),
-      );
-      return;
-    }
-    void openCorrectionForm(r.workId, cfg.correctionTypeId, {
-      abstract: cfg.id === 'abstract' ? r.result : undefined,
+  /** The report for one row, in OpenAlex's four-part shape. */
+  function rowReport(r: ScanRow) {
+    return buildCorrectionReport({
+      workId: r.workId,
+      doi: r.doi,
+      title: r.title,
+      typeId: cfg.correctionTypeId,
+      // These rows were found BECAUSE they have no abstract, so `r.result`
+      // is the recovered replacement, never the current value.
+      recoveredAbstract: cfg.id === 'abstract' ? r.result : undefined,
+      abstractSource: cfg.id === 'abstract' ? r.source : undefined,
+      duplicateIds:
+        cfg.id === 'duplicate'
+          ? (r.duplicates ?? []).map((d) => d.workId)
+          : undefined,
     });
+  }
+
+  function submitCorrection(r: ScanRow) {
+    openCorrectionReport({
+      workId: r.workId,
+      doi: r.doi,
+      title: r.title,
+      typeId: cfg.correctionTypeId,
+      // These rows were found BECAUSE they have no abstract, so `r.result`
+      // is the recovered replacement, never the current value.
+      recoveredAbstract: cfg.id === 'abstract' ? r.result : undefined,
+      abstractSource: cfg.id === 'abstract' ? r.source : undefined,
+      duplicateIds:
+        cfg.id === 'duplicate'
+          ? (r.duplicates ?? []).map((d) => d.workId)
+          : undefined,
+    });
+  }
+
+  /**
+   * Fold every selected row into one ticket. This is the point of the
+   * dashboard: someone working through a journal produces dozens of fixes,
+   * and one well-structured report beats dozens of separate sends — for
+   * them and for whoever reads it.
+   *
+   * Rows with nothing to report yet (abstract mode, no recovered text) are
+   * skipped rather than padded out with empty placeholders.
+   */
+  function reportSelected() {
+    const ready = rows.filter(
+      (r) => r.selected && (cfg.id !== 'abstract' || r.status === 'ok'),
+    );
+    openBatchCorrectionReport(ready.map(rowReport));
   }
 
   // ── Derived view state ────────────────────────────────────────────────────
@@ -344,6 +385,11 @@ export default function CurateDashboard() {
     ? rows.filter((r) => isHiddenNoise(noiseTarget(r), noiseHidden)).length
     : 0;
   const selectedCount = rows.filter((r) => r.selected).length;
+  // Selected rows that have something worth reporting — abstract mode needs
+  // a recovered abstract first, other modes are reportable as soon as found.
+  const reportableCount = rows.filter(
+    (r) => r.selected && (cfg.id !== 'abstract' || r.status === 'ok'),
+  ).length;
   const okCount = rows.filter((r) => r.status === 'ok').length;
   const reportedCount = rows.filter((r) => isReported(r.workId)).length;
   const busy = scanning || working;
@@ -360,6 +406,8 @@ export default function CurateDashboard() {
 
   return (
     <div className='space-y-6'>
+      {/* Review-and-send step for any report composed above. */}
+      <CorrectionReportModal />
       <header>
         <h1 className='text-2xl font-semibold text-[var(--foreground)]'>
           Curate · {cfg.heading}
@@ -581,6 +629,14 @@ export default function CurateDashboard() {
             </>
           )}
           <button
+            onClick={reportSelected}
+            disabled={busy || reportableCount === 0}
+            title='Draft one report to OpenAlex covering every selected row'
+            className='inline-flex items-center gap-1 rounded border border-[var(--border,#ccc)] px-2 py-1 hover:bg-[var(--muted,#f3f3f3)] disabled:opacity-50'
+          >
+            <Flag size={13} /> Report selected ({reportableCount})
+          </button>
+          <button
             onClick={clearResults}
             disabled={busy}
             title='Clear the results table'
@@ -739,17 +795,10 @@ export default function CurateDashboard() {
                         )}
                         <button
                           onClick={() => submitCorrection(r)}
-                          title={
-                            cfg.id === 'duplicate'
-                              ? 'Opens the merge form (page 1 prefilled). The duplicate IDs are copied to your clipboard — paste them into the form’s second step.'
-                              : 'Open the correction form prefilled for this fix'
-                          }
+                          title='Draft a report to OpenAlex for this row — you review it before it is sent'
                           className='inline-flex items-center gap-1 rounded border border-[var(--border,#ccc)] px-2 py-1 text-xs hover:bg-[var(--muted,#f3f3f3)]'
                         >
-                          <ExternalLink size={12} />{' '}
-                          {cfg.id === 'duplicate'
-                            ? 'Merge — copy IDs & open form'
-                            : 'Submit correction'}
+                          <Flag size={12} /> Report
                         </button>
                       </div>
                     </td>

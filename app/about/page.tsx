@@ -1,4 +1,17 @@
-import { BookOpen, Search, Database, Scale, Heart } from 'lucide-react';
+import {
+  BookOpen,
+  Search,
+  Database,
+  Scale,
+  Heart,
+  Flag,
+  UserCheck,
+} from 'lucide-react';
+import {
+  OPENALEX_CLAIM_AUTHOR_URL,
+  OPENALEX_FIX_ERRORS_URL,
+  OPENALEX_HOME_URL,
+} from '@/utils/correctionForms';
 
 export default function AboutPage() {
   return (
@@ -378,27 +391,95 @@ export default function AboutPage() {
             <div className='pl-6 border-l-2 border-app'>
               <p className='text-stone-700 mb-4'>
                 OpenAlex is a non-profit, open-source project. Like any large
-                database, it contains some errors — missing papers, incorrect
-                metadata, or misattributed citations.
+                database it contains errors — missing papers, wrong metadata,
+                garbled abstracts, works filed under the wrong author. Most of
+                them are only visible to someone who knows the literature, and
+                that is the whole reason user corrections matter.
               </p>
               <p className='text-stone-700 mb-4'>
-                You can help by reporting errors. OpenAlex is also working on
-                enabling direct community edits in the future.
+                There are two ways to fix something, and which one you need
+                depends on what is wrong.
               </p>
-              <div className='surface-card rounded-lg border border-app p-4'>
-                <p className='text-sm text-stone-700 mb-3'>
-                  <span className='font-medium'>Found an error?</span>
-                </p>
 
+              {/* The two routes, in the order most people need them. */}
+              <div className='space-y-3'>
+                <div className='surface-card rounded-lg border border-app p-4'>
+                  <p className='text-sm font-medium text-stone-900 inline-flex items-center gap-2'>
+                    <Flag size={14} className='text-stone-500' />
+                    Something wrong with a paper
+                  </p>
+                  <p className='text-sm text-stone-700 mt-2 leading-relaxed'>
+                    Click the flag icon on any paper card. Paperazzi drafts the
+                    report for you — the record ID, what is wrong, what is
+                    right, and a link to the evidence, which is the shape
+                    OpenAlex asks for — and you send it from your own mail app
+                    or webmail. No account needed for that route.
+                  </p>
+                  <a
+                    href={OPENALEX_FIX_ERRORS_URL}
+                    className='mt-3 inline-flex items-center gap-2 text-sm text-stone-700 hover:text-stone-900 underline underline-offset-2'
+                    target='_blank'
+                    rel='noopener noreferrer'
+                  >
+                    How OpenAlex handles reports →
+                  </a>
+                </div>
+
+                <div className='surface-card rounded-lg border border-app p-4'>
+                  <p className='text-sm font-medium text-stone-900 inline-flex items-center gap-2'>
+                    <UserCheck size={14} className='text-stone-500' />
+                    Something wrong with your own author profile
+                  </p>
+                  <p className='text-sm text-stone-700 mt-2 leading-relaxed'>
+                    Don&apos;t report this one — fix it. OpenAlex assembles
+                    author profiles by inference, matching names across
+                    hundreds of millions of papers, so works land on the wrong
+                    profile and one researcher ends up split across
+                    duplicates. Sign in, claim your profile, and
+                    you can add and remove works, correct your name, and merge
+                    duplicates yourself. Changes go live in about two days.
+                  </p>
+                  <a
+                    href={OPENALEX_CLAIM_AUTHOR_URL}
+                    className='mt-3 inline-flex items-center gap-2 text-sm text-stone-700 hover:text-stone-900 underline underline-offset-2'
+                    target='_blank'
+                    rel='noopener noreferrer'
+                  >
+                    How claiming works →
+                  </a>
+                </div>
+              </div>
+
+              {/* Account pitch, framed by what it unlocks. */}
+              <div className='banner-info rounded-lg p-4 mt-3'>
+                <p className='text-sm font-medium text-stone-900'>
+                  Worth a free OpenAlex account
+                </p>
+                <p className='text-sm text-stone-700 mt-2 leading-relaxed'>
+                  It takes under a minute and does three things: it lets you
+                  file reports through OpenAlex&apos;s own form instead of by
+                  email, it is what claiming your profile requires, and — if
+                  you register with your institutional address — it gets your
+                  claim approved automatically rather than queued for review.
+                  Once you have claimed a profile, you can track and cancel
+                  your pending edits from your account.
+                </p>
+                <p className='text-sm text-stone-700 mt-2 leading-relaxed'>
+                  Even if you never report anything, it is the only way to see
+                  which works OpenAlex currently believes are yours. That list
+                  feeds citation counts and author metrics elsewhere, so it is
+                  worth a look.
+                </p>
                 <a
-                  href='https://help.openalex.org/hc/en-us/articles/27714298573719-Fix-errors-in-OpenAlex'
-                  className='inline-flex items-center gap-2 text-sm text-stone-700 hover:text-stone-900 underline underline-offset-2'
+                  href={OPENALEX_HOME_URL}
+                  className='mt-3 inline-flex items-center gap-2 rounded-md button-secondary px-3 py-1.5 text-sm font-medium transition'
                   target='_blank'
                   rel='noopener noreferrer'
                 >
-                  Fix errors in OpenAlex →
+                  Create an account at openalex.org →
                 </a>
               </div>
+
               <p className='text-sm text-stone-500 mt-4'>
                 Contributing to OpenAlex helps build open infrastructure for
                 academic research — reducing reliance on dominant platforms.

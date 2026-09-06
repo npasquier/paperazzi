@@ -1,5 +1,5 @@
 // /curate — abstract curation dashboard. Find OpenAlex works missing an
-// abstract, recover it, and hand it to the OpenAlex correction form.
+// abstract, recover it, and draft a correction report for the user to send.
 //
 // Server Component shell (so the `metadata` export is honoured); the dashboard
 // itself is a Client Component and the App Router code-splits at this route

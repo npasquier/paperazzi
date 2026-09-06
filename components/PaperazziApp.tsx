@@ -33,6 +33,7 @@ import {
 } from '@/utils/queryMentions';
 import PinSidebar from './PinSidebar';
 import CelebrationOverlay from './ui/CelebrationOverlay';
+import CorrectionReportModal from './CorrectionReportModal';
 import { emit, on } from '@/utils/eventBus';
 import { filtersEqual } from '@/utils/filtersEqual';
 import CollectionImportDropzone from './CollectionImportDropzone';
@@ -739,6 +740,10 @@ function PaperazziAppContent() {
   return (
     <div className='flex h-full min-h-0 bg-[var(--background)] overflow-hidden'>
       {/* Celebration overlay - renders at top level for full-page effect */}
+      {/* Review-and-send step for OpenAlex correction reports composed
+          anywhere in the tree (paper cards, the paper modal, pills). */}
+      <CorrectionReportModal />
+
       <CelebrationOverlay
         show={showCelebration}
         onComplete={() => setShowCelebration(false)}

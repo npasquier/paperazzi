@@ -5,14 +5,18 @@
 // submitted than a help-page link that the user has to scroll through.
 //
 // Intent: a short pitch + a clear pointer to the friction-free path —
-// the in-card flag icon on every paper card / author chip, which
-// pre-fills the OpenAlex ID and links the right correction form. The
-// full canonical write-up still lives at /help#contribute.
+// the in-card flag icon on every paper card / author chip, which drafts
+// the report for the user to review and send. The full canonical
+// write-up still lives at /help#contribute.
 
 'use client';
 
 import { useEffect } from 'react';
-import { Flag, X } from 'lucide-react';
+import { Flag, X, UserPlus } from 'lucide-react';
+import {
+  OPENALEX_CLAIM_AUTHOR_URL,
+  OPENALEX_HOME_URL,
+} from '@/utils/correctionForms';
 
 interface Props {
   isOpen: boolean;
@@ -91,11 +95,45 @@ export default function ContributeModal({ isOpen, onClose }: Props) {
           <p className='text-stone-700 leading-relaxed'>
             Click the small flag icon on any paper card (or next to an
             author&apos;s name). A panel slides open with the paper&apos;s or
-            author&apos;s <strong>OpenAlex ID</strong> pre-filled and a copy
-            button, plus the <strong>direct link</strong> to the right
-            correction form — no hunting through OpenAlex for the right ID
-            yourself.
+            author&apos;s <strong>OpenAlex ID</strong> and a row of{' '}
+            <strong>Fix:</strong> buttons. Pick what&apos;s wrong and
+            Paperazzi drafts the report — the record, the problem, the fix,
+            and a link to the evidence — for you to check and send from your
+            own mail app.
           </p>
+        </div>
+
+        {/* The account pitch. Deliberately framed around what it unlocks —
+            especially the author profile, which is the one thing a
+            researcher can fix directly and immediately cares about. */}
+        <div className='rounded-lg border border-app p-3 mb-4 text-sm'>
+          <p className='font-medium text-stone-900 mb-1 inline-flex items-center gap-1.5'>
+            <UserPlus size={13} className='text-stone-500' />
+            Worth a free OpenAlex account
+          </p>
+          <p className='text-stone-700 leading-relaxed'>
+            Reports can be sent by email without one. But an account lets you
+            file them from OpenAlex&apos;s own form and, more usefully,{' '}
+            <a
+              href={OPENALEX_CLAIM_AUTHOR_URL}
+              target='_blank'
+              rel='noopener noreferrer'
+              className='underline underline-offset-2 hover:text-stone-900'
+            >
+              claim your author profile
+            </a>
+            . Worth doing even if you never file a report: it&apos;s how you
+            check which works OpenAlex thinks are yours, and fix the ones that
+            aren&apos;t — including duplicate profiles — without asking anyone.
+          </p>
+          <a
+            href={OPENALEX_HOME_URL}
+            target='_blank'
+            rel='noopener noreferrer'
+            className='mt-2 inline-flex items-center gap-1.5 rounded-md button-secondary px-2.5 py-1.5 text-xs font-medium transition'
+          >
+            Create an account at openalex.org →
+          </a>
         </div>
 
       </div>

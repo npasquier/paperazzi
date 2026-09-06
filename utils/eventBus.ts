@@ -27,6 +27,9 @@ import type {
   SelectedAuthor,
   SelectedJournal,
 } from '@/types/interfaces';
+// Type-only — erased at build time, so this does not create an import cycle
+// with correctionForms.ts (which imports `emit` from here).
+import type { CorrectionReport } from '@/utils/correctionForms';
 
 /**
  * Map of every cross-component event the app uses, with the exact shape
@@ -99,6 +102,14 @@ export type AppEvents = {
    * rendered list re-filters live. Payload is the full new state.
    */
   'search-noise-changed': { enabled: boolean; hidden: Record<string, boolean> };
+  /**
+   * A composed OpenAlex correction report is ready for the user to review
+   * and send. CorrectionReportModal listens and opens; emitters (paper
+   * cards, correction pills, the curate dashboard) don't need to own any
+   * modal state. Mounted once per route tree — see PaperazziApp and
+   * CurateDashboard.
+   */
+  'correction-report': { report: CorrectionReport };
 };
 
 type EventName = keyof AppEvents;

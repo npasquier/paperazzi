@@ -1,25 +1,39 @@
 'use client';
 
-import { CORRECTION_TYPES, openCorrectionForm } from '@/utils/correctionForms';
+import {
+  CORRECTION_TYPES,
+  describeCorrection,
+  openCorrectionReport,
+} from '@/utils/correctionForms';
 
 /**
- * Row of one-click "pills" for OpenAlex corrections. Each pill opens the
- * correction form prefilled for that edit type (Title, Abstract, Merge, …) so
- * the user only has to describe the fix and submit. Replaces the single generic
- * "Submit correction" link with a quick pick of what's wrong.
+ * Row of one-click "pills" for OpenAlex corrections. Each pill composes a
+ * report for that kind of problem (Title, Abstract, Duplicate) and opens it
+ * for review — the user completes anything only they can know, then sends it.
  */
 export function CorrectionPills({
   workId,
-  abstract,
+  doi,
+  title,
+  currentAbstract,
   label = 'Fix:',
   className = '',
 }: {
   workId: string;
-  /** Recovered abstract text; only used by the "Abstract" pill. */
-  abstract?: string;
+  /** Used for the ticket's DOI line and its evidence URL. */
+  doi?: string | null;
+  /** Quoted back as "Title as indexed" so OpenAlex sees what we saw. */
+  title?: string | null;
+  /**
+   * The abstract the record CURRENTLY shows, if any. Drives which report the
+   * Abstract pill drafts: a wrong-abstract replacement when there is one, a
+   * missing-abstract request when there isn't.
+   */
+  currentAbstract?: string | null;
   label?: string;
   className?: string;
 }) {
+  const hasAbstract = !!currentAbstract && currentAbstract.trim().length > 0;
   return (
     <div className={`flex flex-wrap items-center gap-1.5 ${className}`}>
       {label && <span className='text-xs text-stone-500'>{label}</span>}
@@ -30,9 +44,18 @@ export function CorrectionPills({
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            void openCorrectionForm(workId, type.id, { abstract });
+            openCorrectionReport({
+              workId,
+              doi,
+              title,
+              typeId: type.id,
+              currentAbstract: type.needsAbstract ? currentAbstract : undefined,
+            });
           }}
-          title={`Open the OpenAlex form prefilled for “${type.editTypeOption}”`}
+          title={`Draft a report to OpenAlex: ${describeCorrection(
+            type.id,
+            hasAbstract,
+          )}`}
           className='rounded-full border border-app surface-muted px-2 py-0.5 text-[11px] text-stone-600 transition hover:border-app-strong hover:text-stone-900'
         >
           {type.pill}

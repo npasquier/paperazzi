@@ -603,7 +603,12 @@ export default function PaperCard({
                 )}
               </button>
             </p>
-            <CorrectionPills workId={workId} abstract={paper.abstract} />
+            <CorrectionPills
+              workId={workId}
+              doi={paper.doi}
+              title={paper.title}
+              currentAbstract={paper.abstract}
+            />
             {/* Compact action row - with proper spacing from toggle buttons */}
             <div className='flex items-center gap-3 pt-1 pr-16'>
               <button

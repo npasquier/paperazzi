@@ -1,122 +1,175 @@
-// Centralised list of correction-form / OpenAlex contribution URLs.
-// Single source of truth so we don't hard-code different Google Form
-// links in different components — every "Submit correction" entry
-// point should pull from here.
+// Reporting OpenAlex data errors.
+//
+// HISTORY — why this file changed shape. OpenAlex used to take corrections
+// through two Google Forms, and this module built prefilled links into them
+// (entry.<id> params, a `emailAddress=` param, a multi-page merge flow). Both
+// forms are now retired; they render only:
+//
+//   "This form is retired. To report or fix errors in OpenAlex,
+//    see https://help.openalex.org/how-to/fixing-errors/"
+//
+// The replacement is a free-text ticket. OpenAlex's AI agents read every
+// report, verify it against the evidence, and apply the fix — so there are no
+// fields to prefill any more, only prose to get right. Their guidance: a
+// report is actionable when it carries four things.
+//
+//   1. The record's ID or DOI — not just a title.
+//   2. What's wrong — the specific field or claim.
+//   3. What's right — the correct value.
+//   4. Evidence — a URL they can check.
+//
+// So this module composes THAT, and the UI hands it to the user to send.
+// Two delivery routes, deliberately in this order:
+//
+//   • mailto:support@openalex.org — no account needed, and the user's own
+//     mail client supplies the return address, so OpenAlex can reply to the
+//     person who actually saw the error. Paperazzi never handles an email
+//     address at any point in this flow.
+//   • https://openalex.org/contact — the web form. Same destination, but it
+//     requires a free OpenAlex account, so it's offered second and labelled.
+//
+// Author profiles are the exception to all of this: they're self-serve now
+// (claim the profile, fix it yourself), so there's no report to compose —
+// see OPENALEX_CLAIM_AUTHOR_URL.
+//
+// Docs: https://help.openalex.org/access/fixing-errors/
 
 import { normalizeId } from '@/utils/normalizeId';
+import { emit } from '@/utils/eventBus';
+
+/** Where reports go when the user has no OpenAlex account (or doesn't want
+ *  to make one). Confirmed on openalex.org/contact: "Or skip the form and
+ *  just email us at support@openalex.org — that works too." */
+export const OPENALEX_SUPPORT_EMAIL = 'support@openalex.org';
 
 /**
- * Per-paper correction form (Google Form). Submitted reports are
- * triaged and forwarded to OpenAlex by the project maintainer.
+ * The ticket form. Requires a free OpenAlex account to submit.
+ *
+ * It does NOT accept prefill query params — verified against the live form:
+ * `?subject=…` is ignored and the Subject box renders empty (placeholder "A
+ * one-line summary", `<input id="sf-subject" maxlength="150">`). Don't add
+ * one back. The form has two fields the user fills by hand — Subject and
+ * "What's going on?" — so the UI hands them both values ready to paste.
+ *
+ * It also fills in the submitter itself ("Filing as <name> <email>") from the
+ * signed-in account, which is why Paperazzi has no business storing an email
+ * address anywhere in this flow.
  */
-export const PAPER_CORRECTION_FORM_URL =
-  'https://docs.google.com/forms/d/e/1FAIpQLScUcNZdqOBFxVJ0oihjeHFilm9IqqWKQY4WDmmqgxUNGr3R1g/viewform';
+export const OPENALEX_CONTACT_URL = 'https://openalex.org/contact';
 
-/**
- * Per-author correction form (Google Form). Same triage flow as the
- * paper form but for misattributed authorships, ORCID issues, etc.
- */
-export const AUTHOR_CORRECTION_FORM_URL =
-  'https://docs.google.com/forms/d/e/1FAIpQLSeHpt3yWbWoB5MK1K6wVWThI5fglZzk-GPniaih0JT_rCMdYA/viewform';
-
-/**
- * Official OpenAlex docs page for fixing errors. Used as the
- * "learn-more" link from the About / Help pages — it explains the
- * full correction workflow without committing the user to a form.
- */
+/** Reference page for the whole corrections process. Replaces the old
+ *  Zendesk "Fix errors in OpenAlex" article, which is superseded. */
 export const OPENALEX_FIX_ERRORS_URL =
-  'https://help.openalex.org/hc/en-us/articles/27714298573719-Fix-errors-in-OpenAlex';
+  'https://help.openalex.org/access/fixing-errors/';
+
+/** Where an account is made. OpenAlex's own instruction is "sign in at
+ *  openalex.org (create a free account if you don't have one)", so link the
+ *  site rather than guessing at a signup path that may move. */
+export const OPENALEX_HOME_URL = 'https://openalex.org/';
+
+/** Author profiles are fixed by claiming them, not by filing a ticket. */
+export const OPENALEX_CLAIM_AUTHOR_URL =
+  'https://help.openalex.org/access/fixing-errors/authors/';
+
+/** Shown in the ticket footer so OpenAlex can trace a batch of reports back
+ *  to the tool that generated them if the shape of them ever goes wrong. */
+const PAPERAZZI_URL = 'https://paperazzi.vercel.app';
 
 /**
- * Google-Form `entry.<id>` field ids for prefilling OpenAlex's correction
- * form. They are null until filled in because the form is JavaScript-gated
- * (its `entry.*` ids aren't in the no-JS HTML) AND it's OpenAlex's form, so the
- * owner-only "Get pre-filled link" tool isn't available to us.
- *
- * HOW TO FIND EACH ID (no spam submission needed):
- *   1. Open the form, choose "Fix errors in the abstract text", click Next to
- *      reach the abstract page.
- *   2. Right-click each field's input/textarea → Inspect. Read the
- *      `name="entry.123456789"` attribute on the <input>/<textarea>.
- *        • email box       → email
- *        • "Is this your work?" radio → isYourWork (note exact option text)
- *        • edit-type radio  → editType (option text is "Fix errors in the
- *          abstract text")
- *        • Work ID box      → workId
- *        • abstract textarea→ abstract
- *   3. Paste the numbers below.
- *
- * Google Forms applies URL-prefilled values across ALL pages, so a single link
- * can prefill page 1 (email, radios, work id) and the later abstract page; the
- * user just clicks Next → Submit. Any field left null is simply not prefilled.
+ * Marks a spot only the user can fill in. Kept as a literal `[...]` so it is
+ * obvious in a mail draft, and machine-detectable here (`reportNeedsInput`)
+ * so the UI can nudge before sending rather than letting a half-written
+ * ticket reach OpenAlex — who are explicit that vague reports are unfixable.
  */
-export const CORRECTION_FORM_ENTRIES: {
-  email: string | null;
-  isYourWork: string | null;
-  editType: string | null;
-  workId: string | null;
-  abstract: string | null;
-  mergeMainWorkId: string | null;
-  mergeDuplicateIds: string | null;
-} = {
-  // Email is the form's built-in "collect email" field, not a custom
-  // question, so it has no `entry.<id>`. It is instead prefilled with the
-  // special `emailAddress=` query param (see buildPrefilledCorrectionUrl).
-  email: null,
-  isYourWork: '445519835',
-  editType: '324017667',
-  workId: '699100053',
-  abstract: '1525251538',
-  // Merge page (page 2, shown after picking "Merge the work with a duplicate
-  // record"). Read out of the form's FB_PUBLIC_LOAD_DATA_:
-  //   • mergeMainWorkId  — "the record that appears to be the main record"
-  //   • mergeDuplicateIds — "Which Work ID(s) are duplicates of the main record?"
-  mergeMainWorkId: '1400229365',
-  mergeDuplicateIds: '1977990609',
-};
+const PLACEHOLDER_RE = /\[fill in:[^\]]*\]/;
 
-/**
- * Default answers for the radio/email fields. Set your email once and it gets
- * prefilled every time. The radio option strings must match the form's option
- * labels exactly (case + punctuation).
- */
-export const CORRECTION_FORM_ANSWERS = {
-  // Prefilled into the form's collected-email field via `emailAddress=`. The
-  // responder can still overwrite it. Set to '' to leave the field blank and
-  // let Google auto-fill the signed-in user's address instead.
-  email: 'nicolas.pasquier@inrae.fr' as string,
-  isYourWork: 'No',
-};
+/** Mail clients and browsers disagree on how long a mailto: URL may be;
+ *  older Outlook truncates around 2048 characters. Stay clear of it. */
+export const MAILTO_URL_BUDGET = 1800;
 
-/**
- * The "What edit is needed to the work record?" radio (entry.324017667) on
- * OpenAlex's form. `editTypeOption` strings are copied verbatim from the live
- * form — they MUST match exactly (case + punctuation) or Google silently drops
- * the prefill. `pill` is the short label shown on the UI buttons.
- *
- * Ordered for the UI: the two most common fixes (title, abstract) and merge
- * come first, then the metadata fixes. `needsAbstract` flags the one type that
- * also prefills the abstract text box on the form's second page.
- */
-export interface CorrectionType {
+/** Webmail compose links are ordinary https URLs, which browsers carry far
+ *  more of than a protocol handler will. Still bounded — a runaway URL is a
+ *  broken page rather than a truncated draft. */
+export const WEBMAIL_URL_BUDGET = 7000;
+
+/** The web form's Subject box is `maxlength="150"`, so anything longer is
+ *  silently clipped when pasted. Subjects are built short, but cap them here
+ *  so a future change can't quietly overflow it. */
+export const MAX_SUBJECT_LENGTH = 150;
+
+/** CRLF: a plain \n collapses into one run-on paragraph in several clients. */
+const NL = '\r\n';
+
+/** The wording of one report variant. */
+export interface CorrectionWording {
+  /** Used in the subject line. */
+  summary: string;
+  /** Fills the ticket's "What's wrong" line. */
+  whatsWrong: string;
+  /** Fills "What's right" when Paperazzi can't supply the value itself. */
+  whatsRight: string;
+}
+
+export interface CorrectionType extends CorrectionWording {
   id: string;
+  /** Short label on the UI pill. */
   pill: string;
-  editTypeOption: string;
+  /**
+   * Wording to use when the record ALREADY HAS the thing in question, which
+   * makes it a different report: "this is wrong" rather than "this is
+   * missing". Only the abstract type distinguishes the two — a record either
+   * has an abstract that needs replacing, or none that needs supplying, and
+   * telling a curator the wrong one wastes their time.
+   */
+  whenPresent?: CorrectionWording;
+  /** True for the one type that can carry abstract text. */
   needsAbstract?: boolean;
 }
 
+/**
+ * The correction kinds Paperazzi can pre-compose. Ordered for the UI: the two
+ * most common fixes first, then merges.
+ *
+ * Note what is NOT here: open-access status. It's the single most common
+ * report OpenAlex receives and about half of those reports are wrong — the
+ * usual cause being someone checking from inside their institution's network,
+ * where a paywalled article looks free. Paperazzi can't tell the difference
+ * from the browser, so it doesn't offer a one-click way to get it wrong.
+ */
 export const CORRECTION_TYPES: CorrectionType[] = [
-  { id: 'title', pill: 'Title', editTypeOption: 'Fix the title' },
+  {
+    id: 'title',
+    pill: 'Title',
+    summary: 'wrong title',
+    whatsWrong: 'The title on this record is wrong or incomplete.',
+    whatsRight: '[fill in: the correct title]',
+  },
   {
     id: 'abstract',
     pill: 'Abstract',
-    editTypeOption: 'Fix errors in the abstract text',
+    // Default: the record has no abstract at all.
+    summary: 'missing abstract',
+    whatsWrong: 'This record has no abstract.',
+    whatsRight: '[fill in: the abstract text]',
+    // The record does have one, so the ask is a replacement. The text it
+    // currently shows is quoted into the report — that's the evidence of
+    // the problem, and without it a curator can't see what we saw.
+    whenPresent: {
+      summary: 'wrong abstract',
+      whatsWrong:
+        'The abstract on this record is wrong — it is garbled, truncated, ' +
+        'or belongs to a different work. It is quoted below as it currently ' +
+        'appears.',
+      whatsRight: '[fill in: the correct abstract text]',
+    },
     needsAbstract: true,
   },
   {
     id: 'merge',
     pill: 'Duplicate',
-    editTypeOption: 'Merge the work with a duplicate record',
+    summary: 'duplicate records',
+    whatsWrong: 'This work appears more than once in OpenAlex.',
+    whatsRight: '[fill in: which record should be kept]',
   },
 ];
 
@@ -124,44 +177,311 @@ export const getCorrectionType = (id: string): CorrectionType | undefined =>
   CORRECTION_TYPES.find((t) => t.id === id);
 
 /**
- * Build the correction-form URL, prefilling whichever fields are known.
- *
- * - `editType` is the exact radio option string (use a CORRECTION_TYPES entry's
- *   `editTypeOption`). Omit it for a generic "open the form" link that leaves
- *   the edit-type radio unselected.
- * - `email` is prefilled via Google's `emailAddress=` param (collected-email
- *   fields have no `entry.<id>`), defaulting to CORRECTION_FORM_ANSWERS.email.
- *
- * Falls back to the bare form URL when nothing is configured.
+ * The wording a type resolves to for a given record. `hasValue` means the
+ * record already holds the field being corrected (today: it has an abstract).
  */
-export function buildPrefilledCorrectionUrl(opts: {
+export function correctionWording(
+  type: CorrectionType | undefined,
+  hasValue: boolean,
+): CorrectionWording | undefined {
+  if (!type) return undefined;
+  return hasValue && type.whenPresent ? type.whenPresent : type;
+}
+
+/**
+ * One-line description of what a pill will report, for its tooltip — so the
+ * button says "wrong abstract" or "no abstract" before it's clicked, not
+ * only inside the drafted report.
+ */
+export function describeCorrection(typeId: string, hasValue: boolean): string {
+  return (
+    correctionWording(getCorrectionType(typeId), hasValue)?.whatsWrong ??
+    'Report a problem with this record.'
+  );
+}
+
+/**
+ * A composed, ready-to-send report.
+ *
+ * `body` is the full text. `compactBody` is the same report with any bulky
+ * quoted material (a recovered abstract) dropped in favour of the evidence
+ * URL that contains it — used when the full text would overflow a mailto:
+ * URL. It is not a lesser report: the evidence URL is what OpenAlex verifies
+ * against anyway.
+ */
+export interface CorrectionReport {
+  /** OpenAlex work id the report is about, bare (e.g. `W2741809807`). */
   workId: string;
-  abstract?: string;
-  email?: string;
-  editType?: string;
-  mergeMainWorkId?: string;
-  mergeDuplicateIds?: string;
-}): string {
-  const e = CORRECTION_FORM_ENTRIES;
-  const pairs: Array<[string | null, string | undefined]> = [
-    [e.isYourWork, CORRECTION_FORM_ANSWERS.isYourWork],
-    [e.editType, opts.editType],
-    [e.workId, normalizeId(opts.workId)],
-    [e.abstract, opts.abstract],
-    [e.mergeMainWorkId, opts.mergeMainWorkId],
-    [e.mergeDuplicateIds, opts.mergeDuplicateIds],
+  subject: string;
+  body: string;
+  compactBody: string;
+  /** True when the body still contains `[fill in: …]` spots. */
+  needsInput: boolean;
+}
+
+export function reportNeedsInput(body: string): boolean {
+  return PLACEHOLDER_RE.test(body);
+}
+
+/** Keep a subject inside the web form's 150-character field. */
+function clipSubject(subject: string): string {
+  return subject.length <= MAX_SUBJECT_LENGTH
+    ? subject
+    : subject.slice(0, MAX_SUBJECT_LENGTH - 1).trimEnd() + '…';
+}
+
+/** Strip the doi.org prefix so DOIs print bare in the ticket. */
+function bareDoi(doi: string): string {
+  return doi.replace(/^https?:\/\/(dx\.)?doi\.org\//i, '').trim();
+}
+
+/**
+ * Best available evidence URL for a work, when the caller hasn't supplied a
+ * better one. The DOI resolves to the publisher's page, which is what
+ * OpenAlex would check by hand anyway.
+ */
+function defaultEvidence(doi?: string | null): string {
+  return doi
+    ? `https://doi.org/${bareDoi(doi)}`
+    : '[fill in: a URL we can check]';
+}
+
+/**
+ * Evidence for a recovered abstract. When the text came from Crossref, the
+ * Crossref API record IS the evidence — it's machine-readable, so OpenAlex's
+ * agent can verify (and re-extract) the abstract without trusting our copy.
+ * A landing-page recovery falls back to the DOI.
+ */
+function abstractEvidence(doi?: string | null, source?: string): string {
+  const d = doi ? bareDoi(doi) : '';
+  if (!d) return '[fill in: a URL showing the abstract]';
+  return source === 'crossref'
+    ? `https://api.crossref.org/works/${d}`
+    : `https://doi.org/${d}`;
+}
+
+export interface BuildReportOpts {
+  workId: string;
+  doi?: string | null;
+  title?: string | null;
+  /** A CORRECTION_TYPES id. Omit for a generic "something is wrong" report. */
+  typeId?: string;
+  /**
+   * The abstract the record CURRENTLY shows, if any. Its presence is what
+   * turns an abstract report from "this is missing" into "this is wrong",
+   * and the text is quoted into the report as evidence.
+   *
+   * Kept strictly separate from `recoveredAbstract` below: conflating "what
+   * OpenAlex has" with "what it should have" produced reports that told
+   * curators the opposite of the truth.
+   */
+  currentAbstract?: string | null;
+  /** An abstract obtained elsewhere that the record SHOULD carry. */
+  recoveredAbstract?: string;
+  /** Where `recoveredAbstract` came from — 'crossref' | 'landing-page'. */
+  abstractSource?: string;
+  /** OpenAlex ids of duplicate records (merge reports only). */
+  duplicateIds?: string[];
+}
+
+/** True when a value is real text rather than an empty/whitespace stub. */
+const hasText = (v?: string | null): v is string => !!v && v.trim().length > 0;
+
+/**
+ * Compose one report in OpenAlex's four-part shape.
+ *
+ * Everything Paperazzi actually knows is filled in; everything only the user
+ * can know is left as a `[fill in: …]` marker for them to complete in the
+ * draft. We never invent a "correct value" — an unverified guess submitted at
+ * scale is exactly how a correction pipeline gets poisoned.
+ */
+export function buildCorrectionReport(
+  opts: BuildReportOpts,
+): CorrectionReport {
+  const workId = normalizeId(opts.workId);
+  const type = opts.typeId ? getCorrectionType(opts.typeId) : undefined;
+  const doi = opts.doi ? bareDoi(opts.doi) : '';
+
+  // Does the record already hold the field we're correcting? Only the
+  // abstract type varies on this today.
+  const hasCurrent = hasText(opts.currentAbstract);
+  const wording = correctionWording(type, hasCurrent);
+
+  const head: string[] = [`Record: https://openalex.org/${workId}`];
+  if (doi) head.push(`DOI: ${doi}`);
+  if (opts.title) head.push(`Title as indexed: ${opts.title}`);
+
+  let whatsWrong =
+    wording?.whatsWrong ??
+    '[fill in: the specific field or claim that is wrong]';
+  let whatsRight = wording?.whatsRight ?? '[fill in: the correct value]';
+  let evidence = defaultEvidence(opts.doi);
+  const quoted: string[] = [];
+
+  if (type?.id === 'abstract') {
+    // What the record shows now — the evidence that it's wrong.
+    if (hasCurrent) {
+      quoted.push(
+        `Abstract currently shown:${NL}${opts.currentAbstract!.trim()}`,
+      );
+    }
+    // A better one we actually hold, which answers "what's right" outright.
+    if (hasText(opts.recoveredAbstract)) {
+      whatsRight = hasCurrent
+        ? 'The correct abstract, from the publisher, is quoted below.'
+        : 'The publisher-deposited abstract is available and is quoted below.';
+      evidence = abstractEvidence(opts.doi, opts.abstractSource);
+      quoted.push(
+        `${hasCurrent ? 'Correct abstract' : 'Abstract'}:${NL}${opts.recoveredAbstract.trim()}`,
+      );
+    }
+  } else if (type?.id === 'merge') {
+    const dups = (opts.duplicateIds ?? []).map(normalizeId).filter(Boolean);
+    if (dups.length > 0) {
+      whatsWrong =
+        `This work appears more than once in OpenAlex. ` +
+        `${workId} and ${dups.join(', ')} are the same work.`;
+      whatsRight =
+        `Merge ${dups.length === 1 ? 'the duplicate' : 'the duplicates'} ` +
+        `into one record.`;
+      evidence = [
+        `https://openalex.org/${workId}`,
+        ...dups.map((d) => `https://openalex.org/${d}`),
+      ].join(`${NL}          `);
+    }
+  }
+
+  const sections = [
+    head.join(NL),
+    `What's wrong: ${whatsWrong}`,
+    `What's right: ${whatsRight}`,
+    `Evidence: ${evidence}`,
   ];
-  const params = pairs
-    .filter(([id, val]) => id && val)
-    .map(([id, val]) => `entry.${id}=${encodeURIComponent(val as string)}`);
 
-  // Collected-email field: prefilled via the dedicated `emailAddress=` param.
-  const email = opts.email ?? CORRECTION_FORM_ANSWERS.email;
-  if (email) params.push(`emailAddress=${encodeURIComponent(email)}`);
+  const footer = `--${NL}Reported via Paperazzi (${PAPERAZZI_URL})`;
+  const withQuote = [...sections, ...quoted, footer];
+  const withoutQuote = [...sections, footer];
 
-  if (params.length === 0) return PAPER_CORRECTION_FORM_URL;
-  const sep = PAPER_CORRECTION_FORM_URL.includes('?') ? '&' : '?';
-  return `${PAPER_CORRECTION_FORM_URL}${sep}usp=pp_url&${params.join('&')}`;
+  const summary = wording?.summary ?? 'data error';
+  return {
+    workId,
+    subject: clipSubject(`Correction: ${workId} — ${summary}`),
+    body: withQuote.join(NL + NL),
+    compactBody: withoutQuote.join(NL + NL),
+    needsInput: reportNeedsInput(withQuote.join(NL)),
+  };
+}
+
+/**
+ * Fold several reports into one ticket.
+ *
+ * Worth doing because the web form now costs an account and every route
+ * costs the user a send: twenty separate tickets for one journal's worth of
+ * missing abstracts is worse for both sides than one listing twenty records.
+ * OpenAlex's guidance asks for specificity, not for one record per ticket —
+ * each entry below still carries its own four parts.
+ */
+export function buildBatchReport(
+  reports: CorrectionReport[],
+): CorrectionReport | null {
+  if (reports.length === 0) return null;
+  if (reports.length === 1) return reports[0];
+
+  const footer = `--${NL}Reported via Paperazzi (${PAPERAZZI_URL})`;
+  const strip = (s: string) => s.replace(footer, '').trimEnd();
+
+  const intro =
+    `${reports.length} corrections, one per record below. ` +
+    `Each entry gives the record, what's wrong, what's right, and evidence.`;
+
+  const join = (pick: (r: CorrectionReport) => string) =>
+    [
+      intro,
+      ...reports.map(
+        (r, i) => `── ${i + 1}/${reports.length} ──${NL}${strip(pick(r))}`,
+      ),
+      footer,
+    ].join(NL + NL);
+
+  const body = join((r) => r.body);
+  return {
+    workId: reports[0].workId,
+    subject: clipSubject(`Corrections: ${reports.length} records`),
+    body,
+    compactBody: join((r) => r.compactBody),
+    needsInput: reportNeedsInput(body),
+  };
+}
+
+/**
+ * Where a composed report can be sent from.
+ *
+ * `mail` is the OS handler, which is the best experience when one exists and
+ * completely silent when one doesn't — plenty of people live in webmail. So
+ * the webmail targets aren't a nicety: they're what makes one-click sending
+ * possible for those users at all. Each accepts recipient, subject and body
+ * as query params, so the compose window opens fully populated.
+ */
+export type ComposeTarget = 'mail' | 'gmail' | 'outlook';
+
+const COMPOSE_BASE: Record<
+  ComposeTarget,
+  { url: string; subjectParam: string; budget: number }
+> = {
+  mail: {
+    url: `mailto:${OPENALEX_SUPPORT_EMAIL}?`,
+    subjectParam: 'subject',
+    budget: MAILTO_URL_BUDGET,
+  },
+  gmail: {
+    url: `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+      OPENALEX_SUPPORT_EMAIL,
+    )}&`,
+    subjectParam: 'su',
+    budget: WEBMAIL_URL_BUDGET,
+  },
+  outlook: {
+    url: `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(
+      OPENALEX_SUPPORT_EMAIL,
+    )}&`,
+    subjectParam: 'subject',
+    budget: WEBMAIL_URL_BUDGET,
+  },
+};
+
+/**
+ * Build a compose URL for a report, prefilled with subject and body.
+ *
+ * Degrades in two steps rather than producing a silently-truncated draft:
+ * full body → compact body (quoted abstract dropped, evidence URL kept) →
+ * compact body hard-trimmed with a pointer to the clipboard copy. `fullText`
+ * tells the caller whether the draft carries the whole report, so the UI can
+ * say so and put the complete text on the clipboard instead.
+ */
+export function buildComposeUrl(
+  report: CorrectionReport,
+  target: ComposeTarget = 'mail',
+): { url: string; fullText: boolean } {
+  const spec = COMPOSE_BASE[target];
+  const base = `${spec.url}${spec.subjectParam}=${encodeURIComponent(
+    report.subject,
+  )}&body=`;
+  const budget = spec.budget - base.length;
+
+  const full = encodeURIComponent(report.body);
+  if (full.length <= budget) return { url: base + full, fullText: true };
+
+  const compact = encodeURIComponent(report.compactBody);
+  if (compact.length <= budget) return { url: base + compact, fullText: false };
+
+  // Still too long (a large batch). Trim on a character boundary — slicing
+  // encoded text mid-escape would produce an invalid URL.
+  const note = `${NL}${NL}[report truncated — full text is on your clipboard]`;
+  let text = report.compactBody;
+  while (encodeURIComponent(text + note).length > budget && text.length > 0) {
+    text = text.slice(0, Math.floor(text.length * 0.9));
+  }
+  return { url: base + encodeURIComponent(text + note), fullText: false };
 }
 
 /**
@@ -172,204 +492,29 @@ export const toOpenAlexWorkId = (paperId: string): string =>
   normalizeId(paperId);
 
 /**
- * Copy the OpenAlex work id to the clipboard and open the correction
- * form in a new tab so the user can paste the id into the form.
- *
- * The clipboard write is fired synchronously (without `await`) before
- * `window.open` so the popup still counts as part of the click's user
- * activation — `await`-ing first would lose the gesture in some
- * browsers and trigger the popup blocker.
- *
- * Returns a promise that resolves to `true` when the clipboard write
- * succeeded, `false` otherwise (insecure context, denied permission,
- * empty id, …). The form opens either way so the user is never stuck
- * with a no-op click.
- */
-export function copyWorkIdAndOpenCorrectionForm(
-  workId: string,
-): Promise<boolean> {
-  const canUseClipboard =
-    !!workId &&
-    typeof navigator !== 'undefined' &&
-    !!navigator.clipboard?.writeText;
-
-  const copyPromise: Promise<boolean> = canUseClipboard
-    ? navigator.clipboard
-        .writeText(workId)
-        .then(() => true)
-        .catch((err) => {
-          console.error('Failed to copy work ID:', err);
-          return false;
-        })
-    : Promise.resolve(false);
-
-  if (typeof window !== 'undefined') {
-    // Prefill the Work ID (and email/radios, if configured) even for the
-    // generic "open the form" path.
-    window.open(
-      buildPrefilledCorrectionUrl({ workId }),
-      '_blank',
-      'noopener,noreferrer',
-    );
-  }
-
-  return copyPromise;
-}
-
-/**
- * Abstract-correction flow used by the curation dashboard. Opens the form with
- * every configured field prefilled (email, "is this your work", edit-type,
- * Work ID, and the abstract itself) and ALSO copies the abstract to the
- * clipboard as a fallback for when the abstract entry id isn't configured yet.
- *
- * The clipboard write is fired before `window.open` (no `await`) so the popup
- * keeps the click's user activation and isn't blocked.
- *
- * Resolves true when the clipboard write succeeded, false otherwise; the form
- * opens either way so the click is never a no-op.
- */
-export function copyAbstractAndOpenCorrectionForm(
-  workId: string,
-  abstract: string,
-): Promise<boolean> {
-  const canUseClipboard =
-    !!abstract &&
-    typeof navigator !== 'undefined' &&
-    !!navigator.clipboard?.writeText;
-
-  const copyPromise: Promise<boolean> = canUseClipboard
-    ? navigator.clipboard
-        .writeText(abstract)
-        .then(() => true)
-        .catch((err) => {
-          console.error('Failed to copy abstract:', err);
-          return false;
-        })
-    : Promise.resolve(false);
-
-  if (typeof window !== 'undefined') {
-    window.open(
-      buildPrefilledCorrectionUrl({
-        workId,
-        abstract,
-        editType: getCorrectionType('abstract')?.editTypeOption,
-      }),
-      '_blank',
-      'noopener,noreferrer',
-    );
-  }
-
-  return copyPromise;
-}
-
-/**
- * Pill flow: open the correction form prefilled for a specific edit type
- * (Title, Abstract, Merge, …). Copies the most-paste-worthy value to the
- * clipboard as a convenience — the abstract for the abstract fix (its text box
- * is on the form's second page), otherwise the Work ID.
- *
- * The clipboard write is fired before `window.open` (no `await`) so the popup
- * keeps the click's user activation and isn't blocked. Resolves true when the
- * copy succeeded, false otherwise; the form opens either way.
- */
-export function openCorrectionForm(
-  workId: string,
-  correctionTypeId: string,
-  opts: { abstract?: string } = {},
-): Promise<boolean> {
-  const type = getCorrectionType(correctionTypeId);
-  const abstract = type?.needsAbstract ? opts.abstract : undefined;
-  const clipboardText = abstract || normalizeId(workId);
-
-  const canUseClipboard =
-    !!clipboardText &&
-    typeof navigator !== 'undefined' &&
-    !!navigator.clipboard?.writeText;
-
-  const copyPromise: Promise<boolean> = canUseClipboard
-    ? navigator.clipboard
-        .writeText(clipboardText)
-        .then(() => true)
-        .catch((err) => {
-          console.error('Failed to copy correction value:', err);
-          return false;
-        })
-    : Promise.resolve(false);
-
-  if (typeof window !== 'undefined') {
-    window.open(
-      buildPrefilledCorrectionUrl({
-        workId,
-        abstract,
-        editType: type?.editTypeOption,
-      }),
-      '_blank',
-      'noopener,noreferrer',
-    );
-  }
-
-  return copyPromise;
-}
-
-/**
- * The duplicate Work IDs, normalised and comma-separated with no spaces —
- * exactly the format the merge form's "duplicate record(s)" field shows as an
- * example ("W2884670852,W2317271409").
+ * The duplicate Work IDs, normalised and comma-separated with no spaces.
  */
 export function buildDuplicateIdList(duplicateIds: string[]): string {
   return duplicateIds.map(normalizeId).join(',');
 }
 
 /**
- * Merge flow for the curation dashboard's Duplicates mode.
+ * Compose a report and hand it to the review modal.
  *
- * The merge form is multi-step: page 1 takes the main Work ID + edit type
- * ("Merge the work with a duplicate record"); page 2 (revealed after that pick)
- * asks for the MAIN record's Work ID and the DUPLICATE Work IDs.
- *
- * We prefill page 1 (which works) and ALSO pass the page-2 entry params. Note:
- * a plain prefilled link does NOT populate page 2 — Google Forms drops URL
- * prefill for later sections once you click "Next" (verified against the live
- * form). Reliably prefilling page 2 needs the `pageHistory` param to land
- * directly on the merge section; that section index still needs verifying, so
- * for now the duplicate IDs are COPIED TO THE CLIPBOARD to paste into page 2.
- *
- * Clipboard write fires before `window.open` (no `await`) so the popup keeps the
- * click's user activation. Falls back to a bare merge link when no duplicate IDs
- * are given.
+ * This is what UI call sites use — a paper card's flag, a correction pill, a
+ * curate row. Nothing opens a third-party page directly any more: the user
+ * sees the exact words first, edits them, and chooses how to send. That
+ * matters more than it did with the old forms, because a ticket is prose
+ * written in their name.
  */
-export function openMergeCorrectionForm(
-  workId: string,
-  duplicateIds: string[],
-): Promise<boolean> {
-  if (duplicateIds.length === 0) return openCorrectionForm(workId, 'merge');
+export function openCorrectionReport(opts: BuildReportOpts): void {
+  emit('correction-report', { report: buildCorrectionReport(opts) });
+}
 
-  const idList = buildDuplicateIdList(duplicateIds);
-
-  const canUseClipboard =
-    typeof navigator !== 'undefined' && !!navigator.clipboard?.writeText;
-  const copyPromise: Promise<boolean> = canUseClipboard
-    ? navigator.clipboard
-        .writeText(idList)
-        .then(() => true)
-        .catch((err) => {
-          console.error('Failed to copy duplicate IDs:', err);
-          return false;
-        })
-    : Promise.resolve(false);
-
-  if (typeof window !== 'undefined') {
-    window.open(
-      buildPrefilledCorrectionUrl({
-        workId,
-        editType: getCorrectionType('merge')?.editTypeOption,
-        mergeMainWorkId: normalizeId(workId),
-        mergeDuplicateIds: idList,
-      }),
-      '_blank',
-      'noopener,noreferrer',
-    );
-  }
-
-  return copyPromise;
+/** Same, for several records folded into one ticket. No-op when empty. */
+export function openBatchCorrectionReport(
+  reports: CorrectionReport[],
+): void {
+  const batch = buildBatchReport(reports);
+  if (batch) emit('correction-report', { report: batch });
 }

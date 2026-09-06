@@ -2,8 +2,8 @@
 //
 // A mode bundles everything that differs between the kinds of OpenAlex problem
 // we triage: how to FIND candidates (a browser-side OpenAlex scan), an optional
-// per-row PHASE 2 step (recover an abstract), and which OpenAlex correction-form
-// edit type the "Submit correction" button should use.
+// per-row PHASE 2 step (recover an abstract), and which kind of correction
+// report the "Report" button should compose.
 //
 // The dashboard component (CurateDashboard) is mode-agnostic: it reads a
 // ModeConfig and drives the generic scan → review → submit flow.
@@ -81,7 +81,7 @@ export interface ModeConfig {
   blurb: string;
   /** Header for the mode-specific result column. */
   resultHeader: string;
-  /** correctionForms.ts CORRECTION_TYPES id used by "Submit correction". */
+  /** correctionForms.ts CORRECTION_TYPES id used to compose the report. */
   correctionTypeId: string;
   scan: (opts: ScanOpts) => Promise<Candidate[]>;
   /** Optional per-row step (recover). Absent for 'duplicate'. */
@@ -305,7 +305,7 @@ export const MODES: ModeConfig[] = [
     tab: 'Abstract missing',
     heading: 'Abstract missing',
     blurb:
-      'Find papers with a DOI but no abstract in OpenAlex. Filter out the items that aren’t really articles, recover the abstract for the genuine gaps, then submit it to the correction form. Nothing is submitted automatically.',
+      'Find papers with a DOI but no abstract in OpenAlex. Filter out the items that aren’t really articles, recover the abstract for the genuine gaps, then draft a report to OpenAlex — one per paper, or one covering everything you selected. Nothing is sent automatically.',
     resultHeader: 'Abstract',
     correctionTypeId: 'abstract',
     scan: scanMissingAbstract,

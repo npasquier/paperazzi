@@ -25,9 +25,10 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import {
-  AUTHOR_CORRECTION_FORM_URL,
+  OPENALEX_CLAIM_AUTHOR_URL,
+  OPENALEX_CONTACT_URL,
   OPENALEX_FIX_ERRORS_URL,
-  PAPER_CORRECTION_FORM_URL,
+  OPENALEX_SUPPORT_EMAIL,
 } from '@/utils/correctionForms';
 import { JOURNAL_SHORTCUTS_LIST } from '@/data/journalAbbreviations';
 
@@ -1712,12 +1713,19 @@ export default function HelpPage() {
                 <li>
                   On any paper card, click the small <strong>flag icon</strong>{' '}
                   in the bottom-right corner. A short panel opens with the
-                  paper&apos;s OpenAlex ID and a copy button.
+                  paper&apos;s OpenAlex ID and a row of{' '}
+                  <strong>Fix:</strong> buttons.
                 </li>
                 <li>
-                  Click <strong>Submit correction</strong>. A short Google Form
-                  opens in a new tab. Paste the ID, describe what is wrong, and
-                  submit.
+                  Pick what is wrong. Paperazzi drafts the report for you — the
+                  record ID, what is wrong, what is right, and a link to the
+                  evidence, which is the shape OpenAlex asks for. Fill in
+                  anything left in brackets; only you can supply it.
+                </li>
+                <li>
+                  Send it. <strong>Email it to OpenAlex</strong> opens a draft
+                  in your own mail app, so replies come back to you. The web
+                  form does the same job but needs a free OpenAlex account.
                 </li>
                 <li>
                   Optional: click <strong>Mark as reported</strong> so you do
@@ -1725,28 +1733,46 @@ export default function HelpPage() {
                 </li>
               </ol>
 
+              <p className='mt-4 text-sm leading-relaxed text-stone-600'>
+                Nothing is sent on your behalf, and Paperazzi never sees your
+                email address — the draft opens in your mail app and you send
+                it yourself.
+              </p>
+
               <div className='mt-4 flex flex-wrap gap-3 text-sm'>
                 <a
-                  href={PAPER_CORRECTION_FORM_URL}
+                  href={OPENALEX_CONTACT_URL}
                   target='_blank'
                   rel='noopener noreferrer'
                   className='inline-flex items-center gap-2 rounded-full border border-app bg-[var(--background-card)] px-4 py-2 text-stone-700 transition hover:text-stone-900'
                 >
                   <Flag size={14} />
-                  Paper correction form
+                  OpenAlex ticket form
                   <ArrowUpRight size={14} />
                 </a>
                 <a
-                  href={AUTHOR_CORRECTION_FORM_URL}
-                  target='_blank'
-                  rel='noopener noreferrer'
+                  href={`mailto:${OPENALEX_SUPPORT_EMAIL}`}
                   className='inline-flex items-center gap-2 rounded-full border border-app bg-[var(--background-card)] px-4 py-2 text-stone-700 transition hover:text-stone-900'
                 >
                   <Flag size={14} />
-                  Author correction form
-                  <ArrowUpRight size={14} />
+                  {OPENALEX_SUPPORT_EMAIL}
                 </a>
               </div>
+
+              <p className='mt-3 text-xs leading-relaxed text-stone-500'>
+                Author profiles work differently: they are yours to fix
+                directly. Sign in at openalex.org,{' '}
+                <a
+                  href={OPENALEX_CLAIM_AUTHOR_URL}
+                  target='_blank'
+                  rel='noopener noreferrer'
+                  className='underline underline-offset-2 hover:text-stone-700'
+                >
+                  claim your profile
+                </a>
+                , and you can add or remove works, fix your name, and merge
+                duplicate profiles yourself.
+              </p>
             </article>
 
             <div className='grid gap-4 lg:grid-cols-[1fr_0.95fr]'>
@@ -1756,8 +1782,8 @@ export default function HelpPage() {
                 </h3>
                 <ul className='mt-4 list-disc space-y-1.5 pl-5 text-sm leading-relaxed text-stone-600'>
                   <li>
-                    Wrong or duplicate <strong>authors</strong>, missing
-                    affiliations, broken ORCID links.
+                    Wrong or duplicate <strong>authors</strong> on a work.
+                    (Your own profile you can fix yourself — see above.)
                   </li>
                   <li>
                     Garbled or truncated <strong>titles</strong>.

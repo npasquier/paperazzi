@@ -9,7 +9,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { reportedAuthorKey } from '@/utils/storageKeys';
 import { openAlexFetch } from '@/utils/openAlexClient';
-import { AUTHOR_CORRECTION_FORM_URL } from '@/utils/correctionForms';
+import { OPENALEX_CLAIM_AUTHOR_URL } from '@/utils/correctionForms';
 import { normalizeId } from '@/utils/normalizeId';
 import { emit } from '@/utils/eventBus';
 
@@ -122,8 +122,14 @@ export function useAuthorPanel(authors: { id: string; name?: string }[]) {
     } catch {}
   };
 
-  const openCorrectionForm = () => {
-    window.open(AUTHOR_CORRECTION_FORM_URL, '_blank');
+  // Author profiles left the ticket flow entirely: OpenAlex made them
+  // self-serve, so there is nothing for Paperazzi to compose. The person
+  // signs in, claims the profile, and edits it directly — adds and removes
+  // of works are also how duplicate profiles get merged and wrong merges
+  // get split. Someone fixing a profile that isn't theirs still files a
+  // ticket, which is what the guide we link to explains.
+  const openClaimGuide = () => {
+    window.open(OPENALEX_CLAIM_AUTHOR_URL, '_blank', 'noopener,noreferrer');
   };
 
   const reportedKey = authorInfo
@@ -166,7 +172,7 @@ export function useAuthorPanel(authors: { id: string; name?: string }[]) {
     toggleExpanded,
     isIdCopied,
     copyId,
-    openCorrectionForm,
+    openClaimGuide,
     isReported,
     handleReportedToggle,
   };

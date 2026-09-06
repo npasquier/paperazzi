@@ -351,8 +351,8 @@ export default function StorageModal({ isOpen, onClose }: Props) {
               <strong className='font-medium text-stone-900'>
                 OpenAlex ID
               </strong>{' '}
-              and links the right correction form. Two minutes for you, a fix
-              for the next researcher who finds that paper.
+              and drafts the report for you to send. Two minutes for you, a
+              fix for the next researcher who finds that paper.
             </p>
           )}
           <Link

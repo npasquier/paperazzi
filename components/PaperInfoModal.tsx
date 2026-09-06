@@ -30,8 +30,7 @@ import { openAlexFetch } from '@/utils/openAlexClient';
 import { reportedPaperKey } from '@/utils/storageKeys';
 import { emit } from '@/utils/eventBus';
 import {
-  PAPER_CORRECTION_FORM_URL,
-  copyWorkIdAndOpenCorrectionForm,
+  openCorrectionReport,
   toOpenAlexWorkId,
 } from '@/utils/correctionForms';
 import { CorrectionPills } from '@/components/ui/CorrectionPills';
@@ -54,9 +53,9 @@ export default function PaperInfoModal({
   const [abstract, setAbstract] = useState<string>('');
   const [isLoadingAbstract, setIsLoadingAbstract] = useState(false);
 
-  // Bare OpenAlex work id (e.g. `W2741809807`) — paired with the
-  // correction form so the user can copy or submit it without having
-  // to dig the id out of the URL themselves.
+  // Bare OpenAlex work id (e.g. `W2741809807`) — shown to the user and
+  // used as the record line of any correction report drafted from here,
+  // so nobody has to dig the id out of a URL themselves.
   const workId = toOpenAlexWorkId(paper.id);
 
   // Report-flag dropdown state. Mirrors the bottom-right flag panel
@@ -83,15 +82,20 @@ export default function PaperInfoModal({
     setIsInfoExpanded((open) => !open);
   };
 
-  // Shared click handler for the inline "help add it"/"Help add one"
-  // CTAs and the dropdown's "Submit correction" button. Copies the
-  // work id to the clipboard and opens the correction form so the
-  // user can paste the id straight into the form's paper-id field.
-  const handleReportClick = (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    void copyWorkIdAndOpenCorrectionForm(workId);
-  };
+  // Shared click handler for the inline "help add it" / "Help add one"
+  // CTAs. Both fire from a specific missing field, so each passes the
+  // matching report type rather than a generic "something is wrong".
+  const handleReportClick =
+    (typeId?: string) => (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openCorrectionReport({
+        workId,
+        doi: livePaper.doi,
+        title: livePaper.title,
+        typeId,
+      });
+    };
 
   const handleReportedToggle = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -300,16 +304,14 @@ export default function PaperInfoModal({
                 // displaying a silent gap.
                 <span className='text-stone-400 italic font-normal text-base inline-flex items-baseline gap-2'>
                   <span>Untitled</span>
-                  <a
-                    href={PAPER_CORRECTION_FORM_URL}
-                    target='_blank'
-                    rel='noopener noreferrer'
-                    onClick={handleReportClick}
+                  <button
+                    type='button'
+                    onClick={handleReportClick('title')}
                     className='text-[12px] not-italic font-medium text-accent-strong underline underline-offset-2 hover:no-underline inline-flex items-center gap-1'
                   >
                     <Flag size={11} />
                     help add it →
-                  </a>
+                  </button>
                 </span>
               )}
             </h2>
@@ -379,15 +381,13 @@ export default function PaperInfoModal({
               <div className='banner-info border border-app rounded-md px-3 py-2.5'>
                 <p className='text-sm text-stone-700 leading-snug'>
                   No abstract on OpenAlex.{' '}
-                  <a
-                    href={PAPER_CORRECTION_FORM_URL}
-                    target='_blank'
-                    rel='noopener noreferrer'
-                    onClick={handleReportClick}
+                  <button
+                    type='button'
+                    onClick={handleReportClick('abstract')}
                     className='text-accent-strong font-medium underline underline-offset-2 hover:no-underline'
                   >
                     Help add one →
-                  </a>
+                  </button>
                 </p>
                 <p className='text-[11px] text-stone-500 mt-1'>
                   OpenAlex is open infrastructure — corrections from
@@ -626,7 +626,9 @@ export default function PaperInfoModal({
                 </p>
                 <CorrectionPills
                   workId={workId}
-                  abstract={livePaper.abstract}
+                  doi={livePaper.doi}
+                  title={livePaper.title}
+                  currentAbstract={livePaper.abstract}
                 />
                 <div className='flex items-center gap-3 pt-1'>
                   <button

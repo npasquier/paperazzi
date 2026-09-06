@@ -232,7 +232,7 @@ export default function SearchResults({
     toggleExpanded: toggleAuthorInfo,
     isIdCopied: isAuthorIdCopied,
     copyId: copyAuthorId,
-    openCorrectionForm: openAuthorCorrectionForm,
+    openClaimGuide: openAuthorClaimGuide,
     isReported: isAuthorReported,
     handleReportedToggle: handleAuthorReportedToggle,
   } = useAuthorPanel(authors);
@@ -641,10 +641,11 @@ export default function SearchResults({
               </div>
               <div className='flex items-center gap-3 pt-1'>
                 <button
-                  onClick={openAuthorCorrectionForm}
+                  onClick={openAuthorClaimGuide}
+                  title='Author profiles are fixed by their owner on openalex.org'
                   className='inline-flex items-center gap-1 text-xs text-stone-500 hover:text-stone-700 hover:underline transition'
                 >
-                  <ExternalLink size={11} /> Submit correction
+                  <ExternalLink size={11} /> Fix this profile
                 </button>
                 <button
                   onClick={handleAuthorReportedToggle}
