@@ -24,10 +24,12 @@
 //
 // Architecture
 // ────────────
-//   • Transport: Streamable HTTP, via Vercel's `mcp-handler` wrapper
-//                around `@modelcontextprotocol/sdk`. One URL — POST for
-//                tool calls, GET for the SSE response stream, DELETE for
-//                session teardown. Stateless mode (no Redis required).
+//   • Transport: Streamable HTTP, via Vercel's `mcp-handler` 2.x around
+//                the MCP SDK v2 (`@modelcontextprotocol/server`). One URL,
+//                stateless, no Redis. Serves both the 2026-07-28 protocol
+//                and the older `initialize`-based revisions. GET and
+//                DELETE answer 405: there are no sessions to manage.
+//                CORS and Accept leniency live in ./lib/httpCompat.ts.
 //   • Auth:      Open, matching /api/search. Outbound OpenAlex calls
 //                reuse the existing key-rotation pool
 //                (OPENALEX_KEYS / OPEN_ALEX_API_KEY) — the MCP tool
@@ -40,7 +42,7 @@
 //
 // Adding a new tool
 // ─────────────────
-// Define another `server.tool(name, description, paramsSchema, handler)`
+// Define another `server.registerTool(name, { … }, handler)`
 // block inside the createMcpHandler init function. Tools are
 // self-describing — the model only sees the name, description, and
 // parameter schema, so write descriptions that teach the model when to
@@ -61,22 +63,16 @@ import {
 import { makeKeyPicker } from '../search/lib/keys';
 import { fetchOpenAlex } from '../search/lib/fetch';
 import { mapToPapers } from '../search/lib/format';
-// Keeps the advertised tool schemas free of the draft-07 dialect stamp
-// that would otherwise make 2020-12-only clients reject every tool.
-import { serveDialectAgnosticSchemas } from './lib/schemaDialect';
+// CORS + lenient Accept handling, so browser and minimal clients connect.
+import { preflight, withHttpCompat } from './lib/httpCompat';
 import type { OpenAlexWork } from '@/types/openalex';
 
 // ─── Next.js route-segment config ────────────────────────────────────
 //
 // These MUST live at the module level — they configure the Vercel
-// function itself, which is separate from the `maxDuration` option
-// passed to createMcpHandler (that only governs mcp-handler's own
-// SSE keep-alive). Without `export const maxDuration`, Vercel applies
-// its default function timeout (10s on Hobby), which cuts the streaming
-// channel that `mcp-remote` opens before the MCP handshake completes —
-// the client then reports the connection as unavailable. `nodejs` is
-// required because mcp-handler / the MCP SDK don't run on the edge
-// runtime.
+// function itself. Without `export const maxDuration`, Vercel applies
+// its default function timeout, which can cut slow OpenAlex-backed
+// tool calls short.
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
@@ -248,19 +244,19 @@ const JOURNAL_CODES_DESCRIPTION =
   BATCH_REMINDER;
 
 const JOURNAL_NAMES_DESCRIPTION =
-  "Restrict to journals whose display name contains any of these " +
-  "substrings (case-insensitive). IMPORTANT: this is substring " +
+  'Restrict to journals whose display name contains any of these ' +
+  'substrings (case-insensitive). IMPORTANT: this is substring ' +
   "matching on the FULL display name — abbreviations like 'IJIO' or " +
   "'JEMS' will NOT match 'International Journal of Industrial " +
   "Organization' or 'Journal of Economics & Management Strategy' on " +
-  "their own. As a convenience, any token that exactly matches a " +
-  "known short code (AER, QJE, IJIO, JEMS, RAND, …) is auto-resolved " +
+  'their own. As a convenience, any token that exactly matches a ' +
+  'known short code (AER, QJE, IJIO, JEMS, RAND, …) is auto-resolved ' +
   "to that journal's ISSN before substring matching is attempted. " +
-  "Tokens that match neither a code nor any journal name are reported " +
+  'Tokens that match neither a code nor any journal name are reported ' +
   "in the response's `unmatched_journal_names` field. Prefer " +
   "`journal_codes` for canonical short codes (it's a typed enum, so " +
   "the LLM can't typo it), or `domains: ['OrgInd']` for broad " +
-  "industrial-organization coverage. AND-combined with `domains` and " +
+  'industrial-organization coverage. AND-combined with `domains` and ' +
   '`tiers` when both are set.' +
   BATCH_REMINDER;
 
@@ -457,10 +453,10 @@ function buildSearchUrl(args: {
 }
 
 /** Public Paperazzi /search URL so the user can open the same query in
- *  the UI (where citation graph, pin sidebar, etc. live). The base URL
- *  is best-effort: an explicit NEXT_PUBLIC_BASE_URL wins, then the
- *  Vercel-injected VERCEL_URL, then a hardcoded fallback to the public
- *  deployment. */
+ *  the UI (where citation graph, pin sidebar, etc. live). An explicit
+ *  NEXT_PUBLIC_BASE_URL wins, then Vercel's production domain, then the
+ *  public deployment. VERCEL_URL is deliberately not used: it names one
+ *  specific deployment, which may sit behind a Vercel login. */
 function buildShareUrl(args: {
   query: string;
   issns: string[];
@@ -471,7 +467,9 @@ function buildShareUrl(args: {
 }): string {
   const base =
     process.env.NEXT_PUBLIC_BASE_URL ||
-    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null) ||
+    (process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : null) ||
     'https://paperazzi.vercel.app';
   const p = new URLSearchParams();
   if (args.query) p.set('q', args.query);
@@ -613,124 +611,127 @@ const CNRS_VOCAB_TEXT =
 
 const handler = createMcpHandler(
   (server) => {
-    const searchTool = server.tool(
+    server.registerTool(
       'paperazzi_search',
-      'Search peer-reviewed economics & management papers via the ' +
-        'Paperazzi engine (OpenAlex + CNRS journal-quality filtering). ' +
-        'Prefer this over generic web search for academic papers, ' +
-        'scholarly citations, economics literature, or specific ' +
-        'journals/tiers. Returns ranked results (title, authors, ' +
-        'journal, year, citations, abstract) plus a link to open the ' +
-        'same search in Paperazzi.\n' +
-        'Filtering: prefer `journal_codes` for canonical short codes ' +
-        '(IJIO, JEMS, RAND, AER, …) — a typed enum that resolves to ' +
-        'the right journal regardless of spelling; use `journal_names` ' +
-        'for substring matching on full titles; use `domains` (e.g. ' +
-        "['OrgInd']) for broad field coverage. Call " +
-        '`paperazzi_list_journals` to discover an exact code or name.\n' +
-        'By person/institution: first resolve the name to an OpenAlex ' +
-        'id with `paperazzi_resolve_entity`, then pass `author_ids` / ' +
-        '`institution_ids` here — you may omit `query` for a pure ' +
-        'author/institution listing (sort by `date`).\n' +
-        'Batch, do not loop: every array parameter is OR-combined ' +
-        'within itself, so one call with ' +
-        "`journal_codes: ['IJIO','JEMS','RAND']` covers all three — " +
-        'never call once per value. A typical review is 1–3 calls (one ' +
-        '`citations`-sorted for seminal work, one `date`-sorted for ' +
-        'recent); the `literature_review` prompt walks this workflow.',
       {
-        query: z
-          .string()
-          .optional()
-          .describe(
-            "Free-text search query. Examples: 'digital agriculture " +
-              "adoption', 'minimum wage employment effects', 'monetary " +
-              "policy transmission'. Optional: you may omit it when " +
-              'filtering purely by `author_ids` and/or ' +
-              "`institution_ids` (e.g. \"latest papers by this " +
-              'author"), in which case sort by `date`. At least one of ' +
-              'query, author_ids, institution_ids, or a journal/domain/' +
-              'tier filter must be present.',
-          ),
-        author_ids: z
-          .array(z.string())
-          .optional()
-          .describe(
-            'Restrict to papers (co-)authored by these OpenAlex author ' +
-              'IDs (e.g. "A5008020290"). These are OpenAlex entity IDs, ' +
-              'NOT names — resolve a name like "Pasquier" to an ID first ' +
-              'with the `paperazzi_resolve_entity` tool (type: ' +
-              '"author"), then pass the chosen id here. Multiple IDs are ' +
-              'AND-combined (papers co-authored by ALL of them).',
-          ),
-        institution_ids: z
-          .array(z.string())
-          .optional()
-          .describe(
-            'Restrict to papers with an author affiliated to these ' +
-              'OpenAlex institution IDs (e.g. "I4210166294" for a lab ' +
-              'or university). These are OpenAlex entity IDs, NOT names ' +
-              '— resolve a name like "GAEL" or "Toulouse School of ' +
-              'Economics" with `paperazzi_resolve_entity` (type: ' +
-              '"institution") first. Multiple IDs are OR-combined.',
-          ),
-        domains: z
-          .array(z.enum(DOMAIN_CODES))
-          .optional()
-          .describe(DOMAIN_DESCRIPTION),
-        tiers: z
-          .array(z.enum(['1', '2', '3', '4']))
-          .optional()
-          .describe(TIER_DESCRIPTION),
-        journal_codes: z
-          .array(z.enum(JOURNAL_CODES))
-          .optional()
-          .describe(JOURNAL_CODES_DESCRIPTION),
-        journal_names: z
-          .array(z.string())
-          .optional()
-          .describe(JOURNAL_NAMES_DESCRIPTION),
-        top5_only: z
-          .boolean()
-          .optional()
-          .describe(
-            'If true, restrict to the canonical Top 5 economics ' +
-              'journals: American Economic Review, Econometrica, ' +
-              'Journal of Political Economy, Quarterly Journal of ' +
-              'Economics, Review of Economic Studies. Overrides ' +
-              'domains/tiers/journal_names/journal_codes.',
-          ),
-        year_from: z
-          .number()
-          .int()
-          .min(1900)
-          .max(2100)
-          .optional()
-          .describe('Earliest publication year (inclusive).'),
-        year_to: z
-          .number()
-          .int()
-          .min(1900)
-          .max(2100)
-          .optional()
-          .describe('Latest publication year (inclusive).'),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(50)
-          .optional()
-          .describe(
-            'Maximum number of papers to return (1–50, default 20).',
-          ),
-        sort: z
-          .enum(['relevance', 'citations', 'date'])
-          .optional()
-          .describe(
-            '`relevance` (default) ranks by query match. `citations` ' +
-              'ranks by total citations received (best for finding ' +
-              'seminal work). `date` ranks newest first.',
-          ),
+        description:
+          'Search peer-reviewed economics & management papers via the ' +
+          'Paperazzi engine (OpenAlex + CNRS journal-quality filtering). ' +
+          'Prefer this over generic web search for academic papers, ' +
+          'scholarly citations, economics literature, or specific ' +
+          'journals/tiers. Returns ranked results (title, authors, ' +
+          'journal, year, citations, abstract) plus a link to open the ' +
+          'same search in Paperazzi.\n' +
+          'Filtering: prefer `journal_codes` for canonical short codes ' +
+          '(IJIO, JEMS, RAND, AER, …) — a typed enum that resolves to ' +
+          'the right journal regardless of spelling; use `journal_names` ' +
+          'for substring matching on full titles; use `domains` (e.g. ' +
+          "['OrgInd']) for broad field coverage. Call " +
+          '`paperazzi_list_journals` to discover an exact code or name.\n' +
+          'By person/institution: first resolve the name to an OpenAlex ' +
+          'id with `paperazzi_resolve_entity`, then pass `author_ids` / ' +
+          '`institution_ids` here — you may omit `query` for a pure ' +
+          'author/institution listing (sort by `date`).\n' +
+          'Batch, do not loop: every array parameter is OR-combined ' +
+          'within itself, so one call with ' +
+          "`journal_codes: ['IJIO','JEMS','RAND']` covers all three — " +
+          'never call once per value. A typical review is 1–3 calls (one ' +
+          '`citations`-sorted for seminal work, one `date`-sorted for ' +
+          'recent); the `literature_review` prompt walks this workflow.',
+        inputSchema: z.object({
+          query: z
+            .string()
+            .optional()
+            .describe(
+              "Free-text search query. Examples: 'digital agriculture " +
+                "adoption', 'minimum wage employment effects', 'monetary " +
+                "policy transmission'. Optional: you may omit it when " +
+                'filtering purely by `author_ids` and/or ' +
+                '`institution_ids` (e.g. "latest papers by this ' +
+                'author"), in which case sort by `date`. At least one of ' +
+                'query, author_ids, institution_ids, or a journal/domain/' +
+                'tier filter must be present.',
+            ),
+          author_ids: z
+            .array(z.string())
+            .optional()
+            .describe(
+              'Restrict to papers (co-)authored by these OpenAlex author ' +
+                'IDs (e.g. "A5008020290"). These are OpenAlex entity IDs, ' +
+                'NOT names — resolve a name like "Pasquier" to an ID first ' +
+                'with the `paperazzi_resolve_entity` tool (type: ' +
+                '"author"), then pass the chosen id here. Multiple IDs are ' +
+                'AND-combined (papers co-authored by ALL of them).',
+            ),
+          institution_ids: z
+            .array(z.string())
+            .optional()
+            .describe(
+              'Restrict to papers with an author affiliated to these ' +
+                'OpenAlex institution IDs (e.g. "I4210166294" for a lab ' +
+                'or university). These are OpenAlex entity IDs, NOT names ' +
+                '— resolve a name like "GAEL" or "Toulouse School of ' +
+                'Economics" with `paperazzi_resolve_entity` (type: ' +
+                '"institution") first. Multiple IDs are OR-combined.',
+            ),
+          domains: z
+            .array(z.enum(DOMAIN_CODES))
+            .optional()
+            .describe(DOMAIN_DESCRIPTION),
+          tiers: z
+            .array(z.enum(['1', '2', '3', '4']))
+            .optional()
+            .describe(TIER_DESCRIPTION),
+          journal_codes: z
+            .array(z.enum(JOURNAL_CODES))
+            .optional()
+            .describe(JOURNAL_CODES_DESCRIPTION),
+          journal_names: z
+            .array(z.string())
+            .optional()
+            .describe(JOURNAL_NAMES_DESCRIPTION),
+          top5_only: z
+            .boolean()
+            .optional()
+            .describe(
+              'If true, restrict to the canonical Top 5 economics ' +
+                'journals: American Economic Review, Econometrica, ' +
+                'Journal of Political Economy, Quarterly Journal of ' +
+                'Economics, Review of Economic Studies. Overrides ' +
+                'domains/tiers/journal_names/journal_codes.',
+            ),
+          year_from: z
+            .number()
+            .int()
+            .min(1900)
+            .max(2100)
+            .optional()
+            .describe('Earliest publication year (inclusive).'),
+          year_to: z
+            .number()
+            .int()
+            .min(1900)
+            .max(2100)
+            .optional()
+            .describe('Latest publication year (inclusive).'),
+          limit: z
+            .number()
+            .int()
+            .min(1)
+            .max(50)
+            .optional()
+            .describe('Maximum number of papers to return (1–50, default 20).'),
+          sort: z
+            .enum(['relevance', 'citations', 'date'])
+            .optional()
+            .describe(
+              '`relevance` (default) ranks by query match. `citations` ' +
+                'ranks by total citations received (best for finding ' +
+                'seminal work). `date` ranks newest first.',
+            ),
+        }),
+        outputSchema: z.object(SEARCH_OUTPUT),
+        annotations: READ_ONLY_TOOL,
       },
       async (args) => {
         try {
@@ -809,6 +810,8 @@ const handler = createMcpHandler(
                 query,
                 filter_issns: [],
                 count: 0,
+                total_count: 0,
+                share_url: '',
                 unmatched_journal_names,
                 recognized_aliases,
                 results: [],
@@ -932,7 +935,9 @@ const handler = createMcpHandler(
                 ? `${p.authors.slice(0, 3).join(', ')}, et al.`
                 : p.authors.join(', ') || '—';
             const cite =
-              p.cited_by_count != null ? ` · ${p.cited_by_count} citations` : '';
+              p.cited_by_count != null
+                ? ` · ${p.cited_by_count} citations`
+                : '';
             const doi = p.doi ? ` · ${p.doi}` : '';
             lines.push(
               `${i + 1}. **${p.title}** (${p.publication_year}) — *${p.journal_name}*${cite}${doi}`,
@@ -986,11 +991,6 @@ const handler = createMcpHandler(
       },
     );
 
-    searchTool.update({
-      outputSchema: SEARCH_OUTPUT,
-      annotations: READ_ONLY_TOOL,
-    });
-
     // ─── paperazzi_list_journals ─────────────────────────────────
     //
     // Companion to paperazzi_search: returns the catalog of journals
@@ -1004,59 +1004,64 @@ const handler = createMcpHandler(
     // capped at 100 journals; raise `limit` (max 500) for the full
     // catalog.
 
-    const listTool = server.tool(
+    server.registerTool(
       'paperazzi_list_journals',
-      'List the economics & management journals known to Paperazzi, ' +
-        'with their canonical short code (IJIO, JEMS, RAND, AER, …) ' +
-        'when registered, CNRS domain, CNRS tier, and ISSN. Use this ' +
-        'tool to discover exact journal names or short codes before ' +
-        'filtering a `paperazzi_search` call — especially after a ' +
-        'previous search returned `unmatched_journal_names`, or when ' +
-        'the user mentions a journal whose canonical name you are ' +
-        'unsure about. Filters are optional and AND-combined; pass ' +
-        '`codes_only: true` to see just the journals that have a ' +
-        'short code registered for `journal_codes`.',
       {
-        domains: z
-          .array(z.enum(DOMAIN_CODES))
-          .optional()
-          .describe(
-            'Restrict to journals in these CNRS-Economics domain ' +
-              'codes. See `paperazzi_search` for the full list of ' +
-              'codes and meanings.' +
-              BATCH_REMINDER,
-          ),
-        tiers: z
-          .array(z.enum(['1', '2', '3', '4']))
-          .optional()
-          .describe(TIER_DESCRIPTION),
-        query: z
-          .string()
-          .optional()
-          .describe(
-            'Case-insensitive substring filter on the journal display ' +
-              "name (e.g., 'industrial' or 'monetary').",
-          ),
-        codes_only: z
-          .boolean()
-          .optional()
-          .describe(
-            'If true, return only journals that have a registered ' +
-              'short code (i.e., the values accepted by ' +
-              "`paperazzi_search`'s `journal_codes` parameter).",
-          ),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(500)
-          .optional()
-          .describe(
-            'Maximum number of journals to return (1–500, default ' +
-              '100). The response indicates when the result was ' +
-              'truncated so the caller can re-query with a tighter ' +
-              'filter.',
-          ),
+        description:
+          'List the economics & management journals known to Paperazzi, ' +
+          'with their canonical short code (IJIO, JEMS, RAND, AER, …) ' +
+          'when registered, CNRS domain, CNRS tier, and ISSN. Use this ' +
+          'tool to discover exact journal names or short codes before ' +
+          'filtering a `paperazzi_search` call — especially after a ' +
+          'previous search returned `unmatched_journal_names`, or when ' +
+          'the user mentions a journal whose canonical name you are ' +
+          'unsure about. Filters are optional and AND-combined; pass ' +
+          '`codes_only: true` to see just the journals that have a ' +
+          'short code registered for `journal_codes`.',
+        inputSchema: z.object({
+          domains: z
+            .array(z.enum(DOMAIN_CODES))
+            .optional()
+            .describe(
+              'Restrict to journals in these CNRS-Economics domain ' +
+                'codes. See `paperazzi_search` for the full list of ' +
+                'codes and meanings.' +
+                BATCH_REMINDER,
+            ),
+          tiers: z
+            .array(z.enum(['1', '2', '3', '4']))
+            .optional()
+            .describe(TIER_DESCRIPTION),
+          query: z
+            .string()
+            .optional()
+            .describe(
+              'Case-insensitive substring filter on the journal display ' +
+                "name (e.g., 'industrial' or 'monetary').",
+            ),
+          codes_only: z
+            .boolean()
+            .optional()
+            .describe(
+              'If true, return only journals that have a registered ' +
+                'short code (i.e., the values accepted by ' +
+                "`paperazzi_search`'s `journal_codes` parameter).",
+            ),
+          limit: z
+            .number()
+            .int()
+            .min(1)
+            .max(500)
+            .optional()
+            .describe(
+              'Maximum number of journals to return (1–500, default ' +
+                '100). The response indicates when the result was ' +
+                'truncated so the caller can re-query with a tighter ' +
+                'filter.',
+            ),
+        }),
+        outputSchema: z.object(LIST_JOURNALS_OUTPUT),
+        annotations: READ_ONLY_TOOL,
       },
       async (args) => {
         try {
@@ -1153,11 +1158,6 @@ const handler = createMcpHandler(
       },
     );
 
-    listTool.update({
-      outputSchema: LIST_JOURNALS_OUTPUT,
-      annotations: READ_ONLY_TOOL,
-    });
-
     // ─── paperazzi_resolve_entity ────────────────────────────────
     //
     // Bridge from human-readable names to the OpenAlex entity IDs that
@@ -1166,50 +1166,54 @@ const handler = createMcpHandler(
     // candidates, so we return a ranked shortlist with disambiguating
     // context (affiliation / country, works & citation counts) and let
     // the model — or the user — pick the right one before searching.
-    const resolveTool = server.tool(
+    server.registerTool(
       'paperazzi_resolve_entity',
-      'Resolve a person or organisation NAME to its OpenAlex entity ' +
-        'id(s). Use this BEFORE `paperazzi_search` whenever the user ' +
-        'names an author or institution to filter by — the search ' +
-        "tool's `author_ids` / `institution_ids` need OpenAlex IDs, " +
-        'not names. Returns ranked candidates with disambiguating ' +
-        'context: for authors, their last-known affiliation plus works ' +
-        'and citation counts; for institutions, the type and country. ' +
-        'If exactly one candidate is an obvious match, proceed with ' +
-        'its id; if several are plausible (common surnames), ask the ' +
-        'user to choose. Typical flow: resolve "Pasquier" → pick the ' +
-        'GAEL-affiliated A-id → `paperazzi_search({ author_ids: [id], ' +
-        'sort: "date" })`.',
       {
-        name: z
-          .string()
-          .min(1)
-          .describe(
-            'The author or institution name to look up, e.g. ' +
-              '"Nicolas Pasquier", "GAEL", "Toulouse School of ' +
-              'Economics".',
-          ),
-        type: z
-          .enum(['author', 'institution'])
-          .describe(
-            'Whether `name` denotes a person (author) or an ' +
-              'organisation such as a lab, university, or research ' +
-              'centre (institution).',
-          ),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(10)
-          .optional()
-          .describe('Max candidates to return (1–10, default 5).'),
+        description:
+          'Resolve a person or organisation NAME to its OpenAlex entity ' +
+          'id(s). Use this BEFORE `paperazzi_search` whenever the user ' +
+          'names an author or institution to filter by — the search ' +
+          "tool's `author_ids` / `institution_ids` need OpenAlex IDs, " +
+          'not names. Returns ranked candidates with disambiguating ' +
+          'context: for authors, their last-known affiliation plus works ' +
+          'and citation counts; for institutions, the type and country. ' +
+          'If exactly one candidate is an obvious match, proceed with ' +
+          'its id; if several are plausible (common surnames), ask the ' +
+          'user to choose. Typical flow: resolve "Pasquier" → pick the ' +
+          'GAEL-affiliated A-id → `paperazzi_search({ author_ids: [id], ' +
+          'sort: "date" })`.',
+        inputSchema: z.object({
+          name: z
+            .string()
+            .min(1)
+            .describe(
+              'The author or institution name to look up, e.g. ' +
+                '"Nicolas Pasquier", "GAEL", "Toulouse School of ' +
+                'Economics".',
+            ),
+          type: z
+            .enum(['author', 'institution'])
+            .describe(
+              'Whether `name` denotes a person (author) or an ' +
+                'organisation such as a lab, university, or research ' +
+                'centre (institution).',
+            ),
+          limit: z
+            .number()
+            .int()
+            .min(1)
+            .max(10)
+            .optional()
+            .describe('Max candidates to return (1–10, default 5).'),
+        }),
+        outputSchema: z.object(RESOLVE_OUTPUT),
+        annotations: READ_ONLY_TOOL,
       },
       async (args) => {
         try {
           const getKey = makeKeyPicker();
           const limit = args.limit ?? 5;
-          const endpoint =
-            args.type === 'author' ? 'authors' : 'institutions';
+          const endpoint = args.type === 'author' ? 'authors' : 'institutions';
           const url =
             `https://api.openalex.org/${endpoint}` +
             `?search=${encodeURIComponent(args.name)}&per-page=${limit}`;
@@ -1233,10 +1237,7 @@ const handler = createMcpHandler(
           }>(url, getKey);
 
           const candidates = (data.results ?? []).map((r) => {
-            const bareId = (r.id || '').replace(
-              'https://openalex.org/',
-              '',
-            );
+            const bareId = (r.id || '').replace('https://openalex.org/', '');
             const affiliation =
               r.last_known_institutions?.[0]?.display_name ??
               r.last_known_institution?.display_name ??
@@ -1284,13 +1285,13 @@ const handler = createMcpHandler(
               `${candidates.length === 1 ? '' : 's'} for ` +
               `"${args.name}". Pass the chosen \`openalex_id\` to ` +
               '`paperazzi_search` as ' +
-              (args.type === 'author'
-                ? '`author_ids`'
-                : '`institution_ids`') +
+              (args.type === 'author' ? '`author_ids`' : '`institution_ids`') +
               '.',
           );
           lines.push('');
-          lines.push(`| OpenAlex ID | Name | ${ctxHeader} | Works | Citations |`);
+          lines.push(
+            `| OpenAlex ID | Name | ${ctxHeader} | Works | Citations |`,
+          );
           lines.push('|---|---|---|---|---|');
           for (const c of candidates) {
             lines.push(
@@ -1322,69 +1323,69 @@ const handler = createMcpHandler(
       },
     );
 
-    resolveTool.update({
-      outputSchema: RESOLVE_OUTPUT,
-      annotations: READ_ONLY_TOOL,
-    });
-
     // ─── paperazzi_citations ─────────────────────────────────────
     //
     // Walk the citation graph around one paper. `cited_by` = forward
     // (newer work that cites it); `references` = backward (its own
     // bibliography). Dispatches into /api/search via the citing /
     // referencedBy params, so the same key pool and formatting apply.
-    const citationsTool = server.tool(
+    server.registerTool(
       'paperazzi_citations',
-      'Explore the citation graph around a single paper identified by ' +
-        'its OpenAlex work id. `direction: "cited_by"` returns newer ' +
-        'papers that CITE it (forward — who builds on this work). ' +
-        '`direction: "references"` returns the papers in its OWN ' +
-        'bibliography (backward — its intellectual foundations). Get ' +
-        'the work id from a `paperazzi_search` result ' +
-        '(`structuredContent.results[].openalex_id`, e.g. ' +
-        '"W2741809807"); if you only have a title, find it with ' +
-        '`paperazzi_search` first. Defaults to sorting by citations so ' +
-        'the most influential works surface first; optionally narrow ' +
-        'the set with a free-text `query`.',
       {
-        openalex_id: z
-          .string()
-          .min(1)
-          .describe(
-            'OpenAlex work id of the focal paper, e.g. "W2741809807" ' +
-              '(bare id or full URL both work). Take it from a ' +
-              "paperazzi_search result's `openalex_id` field.",
-          ),
-        direction: z
-          .enum(['cited_by', 'references'])
-          .describe(
-            '"cited_by" = newer papers that cite this work (forward / ' +
-              'impact). "references" = the works this paper cites ' +
-              '(backward / foundations).',
-          ),
-        query: z
-          .string()
-          .optional()
-          .describe(
-            'Optional free-text filter applied within the citation ' +
-              'set (e.g. narrow a paper\'s citers to those about ' +
-              '"welfare").',
-          ),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(50)
-          .optional()
-          .describe('Maximum papers to return (1–50, default 20).'),
-        sort: z
-          .enum(['relevance', 'citations', 'date'])
-          .optional()
-          .describe(
-            'Defaults to `citations` (most influential first). Use ' +
-              '`date` for the newest citers/references, `relevance` ' +
-              'when a `query` is set.',
-          ),
+        description:
+          'Explore the citation graph around a single paper identified by ' +
+          'its OpenAlex work id. `direction: "cited_by"` returns newer ' +
+          'papers that CITE it (forward — who builds on this work). ' +
+          '`direction: "references"` returns the papers in its OWN ' +
+          'bibliography (backward — its intellectual foundations). Get ' +
+          'the work id from a `paperazzi_search` result ' +
+          '(`structuredContent.results[].openalex_id`, e.g. ' +
+          '"W2741809807"); if you only have a title, find it with ' +
+          '`paperazzi_search` first. Defaults to sorting by citations so ' +
+          'the most influential works surface first; optionally narrow ' +
+          'the set with a free-text `query`.',
+        inputSchema: z.object({
+          openalex_id: z
+            .string()
+            .min(1)
+            .describe(
+              'OpenAlex work id of the focal paper, e.g. "W2741809807" ' +
+                '(bare id or full URL both work). Take it from a ' +
+                "paperazzi_search result's `openalex_id` field.",
+            ),
+          direction: z
+            .enum(['cited_by', 'references'])
+            .describe(
+              '"cited_by" = newer papers that cite this work (forward / ' +
+                'impact). "references" = the works this paper cites ' +
+                '(backward / foundations).',
+            ),
+          query: z
+            .string()
+            .optional()
+            .describe(
+              'Optional free-text filter applied within the citation ' +
+                "set (e.g. narrow a paper's citers to those about " +
+                '"welfare").',
+            ),
+          limit: z
+            .number()
+            .int()
+            .min(1)
+            .max(50)
+            .optional()
+            .describe('Maximum papers to return (1–50, default 20).'),
+          sort: z
+            .enum(['relevance', 'citations', 'date'])
+            .optional()
+            .describe(
+              'Defaults to `citations` (most influential first). Use ' +
+                '`date` for the newest citers/references, `relevance` ' +
+                'when a `query` is set.',
+            ),
+        }),
+        outputSchema: z.object(CITATIONS_OUTPUT),
+        annotations: READ_ONLY_TOOL,
       },
       async (args) => {
         try {
@@ -1430,9 +1431,7 @@ const handler = createMcpHandler(
             };
           }
           const dirLabel =
-            args.direction === 'cited_by'
-              ? 'papers citing'
-              : 'references of';
+            args.direction === 'cited_by' ? 'papers citing' : 'references of';
           const focal = data.referencedByTitle
             ? `"${data.referencedByTitle}"`
             : cleanId;
@@ -1494,33 +1493,33 @@ const handler = createMcpHandler(
       },
     );
 
-    citationsTool.update({
-      outputSchema: CITATIONS_OUTPUT,
-      annotations: READ_ONLY_TOOL,
-    });
-
     // ─── paperazzi_get_paper ─────────────────────────────────────
     //
     // Direct lookup of a single work by OpenAlex id or DOI. Entry
     // point when the user pastes a specific paper, and the cheapest
     // way to obtain the openalex_id that paperazzi_citations needs.
-    const getPaperTool = server.tool(
+    server.registerTool(
       'paperazzi_get_paper',
-      'Fetch one paper by its OpenAlex work id (e.g. "W2741809807") ' +
-        'or its DOI (e.g. "10.1257/aer.20191000", "doi:10.1257/…", or ' +
-        'a doi.org URL), returning full metadata and the reconstructed ' +
-        'abstract. Use this when the user names or pastes a specific ' +
-        'paper, or to obtain the OpenAlex id that ' +
-        '`paperazzi_citations` requires. For topic or author ' +
-        'discovery, use `paperazzi_search` instead.',
       {
-        id: z
-          .string()
-          .min(1)
-          .describe(
-            'An OpenAlex work id ("W…", bare or full URL) or a DOI ' +
-              '(bare "10.x/…", "doi:…", or a https://doi.org/… URL).',
-          ),
+        description:
+          'Fetch one paper by its OpenAlex work id (e.g. "W2741809807") ' +
+          'or its DOI (e.g. "10.1257/aer.20191000", "doi:10.1257/…", or ' +
+          'a doi.org URL), returning full metadata and the reconstructed ' +
+          'abstract. Use this when the user names or pastes a specific ' +
+          'paper, or to obtain the OpenAlex id that ' +
+          '`paperazzi_citations` requires. For topic or author ' +
+          'discovery, use `paperazzi_search` instead.',
+        inputSchema: z.object({
+          id: z
+            .string()
+            .min(1)
+            .describe(
+              'An OpenAlex work id ("W…", bare or full URL) or a DOI ' +
+                '(bare "10.x/…", "doi:…", or a https://doi.org/… URL).',
+            ),
+        }),
+        outputSchema: z.object(GET_PAPER_OUTPUT),
+        annotations: READ_ONLY_TOOL,
       },
       async (args) => {
         try {
@@ -1616,10 +1615,6 @@ const handler = createMcpHandler(
         }
       },
     );
-    getPaperTool.update({
-      outputSchema: GET_PAPER_OUTPUT,
-      annotations: READ_ONLY_TOOL,
-    });
 
     // ─── Prompts ─────────────────────────────────────────────────
     //
@@ -1629,24 +1624,27 @@ const handler = createMcpHandler(
     // guidance OUT of the always-loaded tool descriptions: a prompt is
     // only pulled into context when the user explicitly picks it.
 
-    server.prompt(
+    server.registerPrompt(
       'literature_review',
-      'Survey the economics/management literature on a topic using ' +
-        'Paperazzi, balancing seminal and recent work.',
       {
-        topic: z
-          .string()
-          .describe(
-            'The subject to review, e.g. "minimum wage employment ' +
-              'effects".',
-          ),
-        scope: z
-          .string()
-          .optional()
-          .describe(
-            'Optional narrowing: journals, CNRS tiers/domains, or a ' +
-              'year range.',
-          ),
+        description:
+          'Survey the economics/management literature on a topic using ' +
+          'Paperazzi, balancing seminal and recent work.',
+        argsSchema: z.object({
+          topic: z
+            .string()
+            .describe(
+              'The subject to review, e.g. "minimum wage employment ' +
+                'effects".',
+            ),
+          scope: z
+            .string()
+            .optional()
+            .describe(
+              'Optional narrowing: journals, CNRS tiers/domains, or a ' +
+                'year range.',
+            ),
+        }),
       },
       ({ topic, scope }) => ({
         messages: [
@@ -1686,21 +1684,24 @@ const handler = createMcpHandler(
       }),
     );
 
-    server.prompt(
+    server.registerPrompt(
       'author_recent_work',
-      "List an author's most recent papers, optionally scoped to an " +
-        'institution, resolving names to OpenAlex IDs first.',
       {
-        author_name: z
-          .string()
-          .describe('The author to look up, e.g. "Nicolas Pasquier".'),
-        institution_name: z
-          .string()
-          .optional()
-          .describe(
-            'Optional affiliation to disambiguate / scope by, e.g. ' +
-              '"GAEL".',
-          ),
+        description:
+          "List an author's most recent papers, optionally scoped to an " +
+          'institution, resolving names to OpenAlex IDs first.',
+        argsSchema: z.object({
+          author_name: z
+            .string()
+            .describe('The author to look up, e.g. "Nicolas Pasquier".'),
+          institution_name: z
+            .string()
+            .optional()
+            .describe(
+              'Optional affiliation to disambiguate / scope by, e.g. ' +
+                '"GAEL".',
+            ),
+        }),
       },
       ({ author_name, institution_name }) => ({
         messages: [
@@ -1730,17 +1731,20 @@ const handler = createMcpHandler(
       }),
     );
 
-    server.prompt(
+    server.registerPrompt(
       'explore_citations',
-      'Trace the citation graph around a paper — who cites it and what ' +
-        'it builds on.',
       {
-        paper: z
-          .string()
-          .describe(
-            'The focal paper: an OpenAlex work id, a DOI, or a title ' +
-              '+ author.',
-          ),
+        description:
+          'Trace the citation graph around a paper — who cites it and what ' +
+          'it builds on.',
+        argsSchema: z.object({
+          paper: z
+            .string()
+            .describe(
+              'The focal paper: an OpenAlex work id, a DOI, or a title ' +
+                '+ author.',
+            ),
+        }),
       },
       ({ paper }) => ({
         messages: [
@@ -1764,17 +1768,20 @@ const handler = createMcpHandler(
       }),
     );
 
-    server.prompt(
+    server.registerPrompt(
       'journal_panorama',
-      'Survey recent notable work in a specific journal, CNRS domain, ' +
-        'or tier.',
       {
-        target: z
-          .string()
-          .describe(
-            'A journal (name or short code like "IJIO"), a CNRS ' +
-              'domain, or a tier.',
-          ),
+        description:
+          'Survey recent notable work in a specific journal, CNRS domain, ' +
+          'or tier.',
+        argsSchema: z.object({
+          target: z
+            .string()
+            .describe(
+              'A journal (name or short code like "IJIO"), a CNRS ' +
+                'domain, or a tier.',
+            ),
+        }),
       },
       ({ target }) => ({
         messages: [
@@ -1808,32 +1815,22 @@ const handler = createMcpHandler(
         ],
       }),
     );
-
-    // Last step, once every tool is registered: strip the draft-07
-    // `$schema` stamp that zod-to-json-schema puts on the generated
-    // input/output schemas. Clients that compile `outputSchema` with a
-    // 2020-12-only validator reject the tool outright otherwise. See
-    // ./lib/schemaDialect.ts for the full story.
-    serveDialectAgnosticSchemas(server);
   },
   // Server capabilities. `tools` and `prompts` are advertised so
   // clients call tools/list and prompts/list on connect. Resources
   // aren't used. Definitions are still discovered at runtime — these
   // empty objects just flip the capability flags on.
   {
-    capabilities: {
-      tools: {},
-      prompts: {},
-    },
-  },
-  // Adapter options — Streamable HTTP, hosted at /api/mcp. `basePath`
-  // tells mcp-handler what URL prefix this route is mounted under so
-  // it can construct correct session URLs in responses.
-  {
-    basePath: '/api',
-    maxDuration: 60,
-    verboseLogs: false,
+    serverInfo: { name: 'paperazzi', version: '1.0.0' },
+    capabilities: { tools: {}, prompts: {} },
   },
 );
 
-export { handler as GET, handler as POST, handler as DELETE };
+const compatHandler = withHttpCompat(handler);
+
+export {
+  compatHandler as GET,
+  compatHandler as POST,
+  compatHandler as DELETE,
+  preflight as OPTIONS,
+};

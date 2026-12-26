@@ -1839,10 +1839,10 @@ export default function HelpPage() {
                   MCP
                 </a>{' '}
                 (Model Context Protocol) server, so any MCP-capable assistant
-                can run the same search you use here. The model gets a single
-                tool, <code className='rounded surface-muted px-1 text-xs font-mono text-stone-700'>paperazzi_search</code>,
-                with arguments for query, CNRS tiers and domains, top-5
-                shortcut, year range, sort, and limit.
+                can run the same search you use here. The model gets five
+                tools: paper search (with CNRS tiers and domains, top-5
+                shortcut, year range and sort), journal list, author and
+                institution lookup, citations, and single-paper lookup.
               </p>
             }
             art={<McpArtwork />}
@@ -1862,8 +1862,8 @@ export default function HelpPage() {
               </pre>
               <p className='mt-3 text-xs leading-relaxed text-stone-500'>
                 If you self-host, replace the host with your own deployment.
-                The route handles POST (tool calls), GET (response stream), and
-                DELETE (session teardown) on the same path.
+                The endpoint supports both the current (2026-07-28) and
+                earlier versions of the MCP protocol.
               </p>
             </article>
 
@@ -1935,21 +1935,25 @@ export default function HelpPage() {
                 </summary>
                 <ol className='mt-3 list-decimal space-y-2 pl-5 text-sm leading-relaxed text-stone-700'>
                   <li>
-                    Go to <strong>Settings → Connectors</strong> in ChatGPT
-                    (available on plans that include custom connectors).
+                    On the web, open <strong>chatgpt.com/plugins</strong>,
+                    select the plus button, then{' '}
+                    <strong>Add custom MCP server</strong>. If the option is
+                    missing, turn on <strong>Developer mode</strong> under{' '}
+                    <strong>Settings → Security and login</strong>, or ask
+                    your workspace admin.
                   </li>
                   <li>
-                    Choose <strong>Add a custom MCP server</strong>.
+                    Name it <em>Paperazzi</em>, paste the endpoint URL as the
+                    server URL, and choose <strong>No authentication</strong>.
                   </li>
                   <li>
-                    Paste the Paperazzi endpoint URL, leave the auth blank,
-                    and save.
+                    Accept the risk warning, select{' '}
+                    <strong>Create as a plugin</strong>, then install it from
+                    your personal plugins.
                   </li>
                   <li>
-                    In a new chat, open the tools menu and enable Paperazzi.
-                    Connector availability varies by plan and region — if the
-                    option is missing, check OpenAI&apos;s docs for the
-                    current rollout.
+                    In a new chat, type <strong>@</strong> and select
+                    Paperazzi. Availability varies by plan and workspace.
                   </li>
                 </ol>
               </details>

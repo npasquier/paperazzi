@@ -1,19 +1,15 @@
 // Guards the JSON Schema dialect of everything the MCP endpoint
 // advertises.
 //
-// Zod v3 + the SDK's `zod-to-json-schema` conversion stamp generated
-// schemas with the draft-07 dialect. MCP clients that compile
-// `outputSchema` with a JSON-Schema-2020-12 validator (Ajv 2020) refuse
-// such a schema and reject the tool before any handler runs — which once
-// made every Paperazzi tool unusable from Claude. app/api/mcp/lib/
-// schemaDialect.ts strips the declaration; these tests fail loudly if a
-// dependency bump reintroduces it, or if a new schema starts using a
-// construct that a strict 2020-12 validator cannot compile.
+// Clients compile `outputSchema` with a JSON-Schema-2020-12 validator and
+// reject tools that declare another dialect. MCP SDK v1 stamped schemas
+// as draft-07, which once made every Paperazzi tool unusable from Claude;
+// SDK v2 emits 2020-12. These tests fail loudly if a dependency bump
+// brings the old stamp back, or if a schema stops compiling.
 
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import Ajv2020 from 'ajv/dist/2020';
 import { POST } from '@/app/api/mcp/route';
-import { stripSchemaDialect } from '@/app/api/mcp/lib/schemaDialect';
 
 const DRAFT_07 = 'http://json-schema.org/draft-07/schema#';
 
@@ -210,41 +206,4 @@ describe('paperazzi_search results', () => {
       'https://openalex.org/W123',
     );
   }, 30_000);
-});
-
-describe('stripSchemaDialect', () => {
-  it('removes $schema at every depth without mutating the input', () => {
-    const input = {
-      $schema: DRAFT_07,
-      type: 'object',
-      properties: {
-        nested: { $schema: DRAFT_07, type: 'string' },
-      },
-      anyOf: [{ $schema: DRAFT_07, type: 'number' }],
-    };
-    const snapshot = JSON.parse(JSON.stringify(input));
-
-    expect(stripSchemaDialect(input)).toEqual({
-      type: 'object',
-      properties: { nested: { type: 'string' } },
-      anyOf: [{ type: 'number' }],
-    });
-    expect(input).toEqual(snapshot);
-  });
-
-  it('keeps a property that is literally named $schema', () => {
-    const input = {
-      $schema: DRAFT_07,
-      type: 'object',
-      properties: {
-        // A field called "$schema" is data, not a dialect declaration.
-        $schema: { type: 'string' },
-      },
-    };
-
-    expect(stripSchemaDialect(input)).toEqual({
-      type: 'object',
-      properties: { $schema: { type: 'string' } },
-    });
-  });
 });

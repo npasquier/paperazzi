@@ -177,7 +177,7 @@ require a paid plan.
 ## Running locally
 
 ```bash
-npm install        # picks up mcp-handler, @modelcontextprotocol/sdk, zod
+npm install        # picks up mcp-handler, @modelcontextprotocol/server, zod
 npm run dev
 # endpoint: http://localhost:3000/api/mcp
 ```
@@ -189,27 +189,27 @@ to develop against your dev server.
 
 ## Architecture
 
-- **Transport.** Streamable HTTP via [`mcp-handler`](https://github.com/vercel/mcp-handler),
-  Vercel's official adapter around `@modelcontextprotocol/sdk`. Stateless
-  — no Redis required.
+- **Transport.** Streamable HTTP via [`mcp-handler`](https://github.com/vercel/mcp-handler) 2.x,
+  Vercel's official adapter around the MCP SDK v2 (`@modelcontextprotocol/server`).
+  Stateless — no Redis required.
+- **Protocol versions.** The same URL serves the 2026-07-28 protocol and the
+  older versions that open with an `initialize` handshake.
+- **HTTP compatibility.** `app/api/mcp/lib/httpCompat.ts` adds CORS headers so
+  browser-based clients can connect, and accepts clients that don't list both
+  `application/json` and `text/event-stream` in `Accept` (they get plain JSON).
 - **Backend.** Tools dispatch in-process into the existing `/api/search`
   GET handler. No extra network hop, no logic duplication.
 - **OpenAlex keys.** Reuses the same `OPENALEX_KEYS` rotation pool as the
   website — nothing extra to configure.
-- **Auth.** None. To gate the endpoint, add a header check at the top of
-  the `POST` export in `app/api/mcp/route.ts` before delegating to `handler`.
+- **Auth.** None. To gate the endpoint, add a header check in
+  `app/api/mcp/route.ts` before delegating to `compatHandler`.
 - **Annotations.** Every tool carries `readOnlyHint: true`, `destructiveHint: false`,
   `idempotentHint: true`, `openWorldHint: true` — clients can skip
   confirmation prompts for all Paperazzi calls.
 - **Output schemas.** Every tool declares a typed `outputSchema` (Zod),
   enabling structured `structuredContent` responses alongside the Markdown
   text — useful for tool chaining.
-- **Schema dialect.** The SDK generates those schemas with
-  `zod-to-json-schema`, which stamps them
-  `"$schema": "http://json-schema.org/draft-07/schema#"`. Clients that
-  compile `outputSchema` with a JSON-Schema-2020-12 validator reject any
-  tool declaring draft-07 — so `app/api/mcp/lib/schemaDialect.ts` strips
-  the declaration from the `tools/list` response and lets each client
-  apply its own default dialect. `tests/mcpToolSchemas.test.ts` fails if
-  the stamp comes back, or if a schema stops compiling under a strict
-  2020-12 validator.
+- **Schema dialect.** The SDK emits JSON Schema 2020-12, the MCP default.
+  `tests/mcpToolSchemas.test.ts` fails if a schema stops compiling under a
+  strict 2020-12 validator; `tests/mcpConnection.test.ts` covers connecting
+  with old, new, browser-based and minimal clients.

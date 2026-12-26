@@ -34,7 +34,7 @@ Paperazzi is a web app that searches academic papers via the [OpenAlex](https://
 - **Share & back up.** Export a single collection (`.paperazzi-collection.json`, shareable), your whole library (`.paperazzi-library.json`), or a full backup of every Paperazzi setting (`.paperazzi-backup.json`). Drop any of them anywhere on the page to import.
 - **Author and institution search.** Click an author or institution name in any paper card to refocus the result list.
 - **Saved searches.** Persist full search presets to localStorage so a recurring query is one click away.
-- **MCP server for LLM clients.** An [MCP](https://modelcontextprotocol.io/) endpoint at `/api/mcp` exposes the same ranking-aware engine through two tools — `paperazzi_search` and `paperazzi_list_journals` — so Claude Desktop, Cursor, and other MCP clients can search economics literature directly. See [MCP.md](./MCP.md).
+- **MCP server for LLM clients.** An [MCP](https://modelcontextprotocol.io/) endpoint at `/api/mcp` exposes the same ranking-aware engine through five tools (paper search, journal list, author/institution lookup, citations, single paper) so Claude Desktop, Cursor, and other MCP clients can search economics literature directly. See [MCP.md](./MCP.md).
 - **Privacy-friendly.** No accounts, no server-side user database. All pins, notes, and preferences live in your browser's localStorage; the app's only data source is the OpenAlex API (queried directly and via its own `/api/search` proxy), plus privacy-friendly Vercel Analytics.
 
 ## Tech stack
@@ -45,7 +45,7 @@ Paperazzi is a web app that searches academic papers via the [OpenAlex](https://
 | Language         | TypeScript (strict)                            |
 | UI               | React 19, Tailwind CSS v4, lucide-react icons  |
 | Data source      | [OpenAlex](https://openalex.org/) REST API     |
-| LLM integration  | MCP server (`@modelcontextprotocol/sdk` + `mcp-handler`) |
+| LLM integration  | MCP server (`@modelcontextprotocol/server` + `mcp-handler`) |
 | Persistence      | Browser localStorage                           |
 | Testing          | [Vitest](https://vitest.dev/)                  |
 | Hosting          | Vercel                                         |
@@ -56,7 +56,7 @@ No database, no auth provider, no analytics other than [Vercel Analytics](https:
 
 ### Prerequisites
 
-- **Node.js 18.18+** (Next.js 16 requires Node 18.18 or newer; 20 LTS recommended).
+- **Node.js 20.9+** (required by Next.js 16 and the MCP SDK).
 - **npm** (ships with Node) — the lockfile is `package-lock.json`. Yarn / pnpm should work but are not the supported path.
 
 ### Install
@@ -105,7 +105,7 @@ npm run start
 | `NEXT_PUBLIC_MAIL_ID` | No       | client    | Same email, used by client-side fetches to OpenAlex (e.g. modal abstract).    |
 | `OPEN_ALEX_API_KEY`   | No       | server    | Legacy single OpenAlex API key; Paperazzi will use it as a fallback or merge it into the rotation pool. |
 | `OPENALEX_KEYS`       | No       | server    | Comma-separated list of keys; the API route rotates through them (random start offset, round-robin) and the usage dashboard inspects them individually. |
-| `NEXT_PUBLIC_BASE_URL`| No       | server    | Base URL used by the MCP server to build "open this search in Paperazzi" links. Falls back to `VERCEL_URL`, then the public deployment. |
+| `NEXT_PUBLIC_BASE_URL`| No       | server    | Base URL used by the MCP server to build "open this search in Paperazzi" links. Falls back to Vercel's production domain (`VERCEL_PROJECT_PRODUCTION_URL`), then the public deployment. |
 | `USAGE_API_TOKEN`     | **Yes in prod** | server | Bearer token for the `/api/openalex/usage` endpoint. Without it the route returns 401 in production. Set to any long random string. |
 
 A starter file lives at `.env.example` (do not commit `.env.local`).
@@ -131,7 +131,7 @@ paperazzi/
 │       │   │   ├── referencedBy.ts
 │       │   │   └── referencesAll.ts
 │       │   └── lib/           #   fetch, format, searches, key-rotation helpers
-│       ├── mcp/               # /api/mcp — MCP server (paperazzi_search, paperazzi_list_journals)
+│       ├── mcp/               # /api/mcp — MCP server (five tools, four prompts)
 │       └── openalex/
 │           └── usage/         # /api/openalex/usage — API-key budget/usage (token-gated)
 │
@@ -267,10 +267,13 @@ Persistence rules of thumb: anything user-authored (pins, groups, notes, keyword
 
 ## MCP server
 
-Paperazzi exposes a [Model Context Protocol](https://modelcontextprotocol.io/) endpoint at `/api/mcp` so any MCP-capable LLM client can run the same ranking-aware search the web app uses. Two tools are registered:
+Paperazzi exposes a [Model Context Protocol](https://modelcontextprotocol.io/) endpoint at `/api/mcp` so any MCP-capable LLM client can run the same ranking-aware search the web app uses. Five tools are registered:
 
 - `paperazzi_search` — search peer-reviewed economics/management papers with CNRS domain, tier, journal-code, and Top-5 filters, plus year/sort controls. Returns ranked results plus a link that reopens the query in the Paperazzi UI.
 - `paperazzi_list_journals` — list the journals Paperazzi knows about (short code, CNRS domain, tier, ISSN), for discovering exact names/codes before filtering.
+- `paperazzi_resolve_entity` — turn an author or institution name into its OpenAlex ID.
+- `paperazzi_citations` — papers that cite a given paper, or that it references.
+- `paperazzi_get_paper` — one paper by OpenAlex ID or DOI.
 
 The endpoint is open (no token) and reuses the `OPENALEX_KEYS` rotation pool. Full setup — including ready-to-paste configs for Claude Desktop, Cursor, and others — lives in [MCP.md](./MCP.md).
 
@@ -282,7 +285,7 @@ The endpoint is open (no token) and reuses the `OPENALEX_KEYS` rotation pool. Fu
 | `npm run build`      | Production build (`.next/`).                                            |
 | `npm run start`      | Serve the production build.                                             |
 | `npm run lint`       | Run ESLint over the project.                                            |
-| `npm test`           | Run the full Vitest test suite once (43 tests across 4 files).          |
+| `npm test`           | Run the full Vitest test suite once.          |
 | `npm run test:watch` | Run Vitest in watch mode (re-runs on file save — useful during development). |
 | `npm run check`      | Typecheck + lint + tests in one shot — the recommended pre-push gate.   |
 
